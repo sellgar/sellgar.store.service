@@ -30,7 +30,8 @@
 - У store_product/store_offer нет артикула; уникальный article принадлежит accounting_record.
 - Перед расширением таблиц сверять целевую модель `store_product`,
   `store_offer`, `accounting_record`, `record_clarification`, `price_history`,
-  `record_inventory`, `inventory_movement`; reservation пока не реализован.
+  `record_inventory`, `inventory_movement`, `inventory_reservation` и
+  `inventory_reservation_item`. Контракт резерва — `docs/reservations.md`.
 - `store_offer` обязан ссылаться на `store_product` и `variant_snapshot` через
   composite FK с `product_uuid`: вариант из другого product не должен пройти
   даже при ошибке в прикладном коде.
@@ -137,6 +138,25 @@ OutboxModule из @sellgar/outbox подключается один раз в Ap
 В полном снимке history загружается отдельным batch-запросом, без JOIN history × records × clarifications.
 priceRange вычисляется Store по уже отфильтрованным records; при разных валютах единого диапазона нет.
 Store Product event schemaVersion=3, Inventory event schemaVersion=2. Порядок несовместимой миграции описан в README.
+
+## Резервы заказов
+
+- RMQ `store.reservation.reserve/get/release/settle` — внутренние интеграционные
+  команды. В gateway они пока не открываются; Order ещё не реализован.
+- Резерв относится к одному orderUuid и shopUuid, содержит целый набор recordUuid.
+  Нельзя зарезервировать часть набора при отказе другой строки.
+- FSM: active → settled/released; отмена до создания оставляет released tombstone.
+  Повторы не меняют остатки или версии; запоздалый reserve не оживляет отмену.
+- Не сравнивать цену резерва с текущей ценой. Order принимает серверный расчёт Cart.
+  В резерве нет денег и самостоятельного TTL. Только Order управляет сроком счёта.
+- Оплата не меняет quantity. Окончательный settle задаёт принятые и отказанные
+  количества для ВСЕХ строк. SALE уменьшает quantity/reserved, RELEASE — reserved.
+- Изменения и журнал движений используют InventoryRepository; outbox пишется в той
+  же транзакции. Inventory schemaVersion=2, Reservation schemaVersion=1.
+- Таблицы резерва управляются явной SQL-миграцией и SQL repositories; synchronize
+  запрещён. История резерва не удаляется автоматически при rollback миграции.
+- Отдельная политика каскадной отмены существующих заказов при архиве ещё не принята;
+  не добавлять её в catalog consumer без согласования пользователя.
 
 ## Контракт CI/CD
 

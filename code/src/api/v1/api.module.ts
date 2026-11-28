@@ -5,6 +5,7 @@ import { ClientsModule, Transport } from '@nestjs/microservices';
 import { CategoryModule } from './category/category.module';
 import { CurrencyModule } from './currency/currency.module';
 import { StoreProductModule } from './store-product/store-product.module';
+import { ReservationModule } from './reservation/reservation.module';
 import { OutboxModule } from '@sellgar/outbox';
 import { STORE_OUTBOX_OPTIONS } from '../../integration/outbox/store-outbox.options';
 
@@ -67,6 +68,7 @@ import { STORE_OUTBOX_OPTIONS } from '../../integration/outbox/store-outbox.opti
     CategoryModule,
     CurrencyModule,
     StoreProductModule,
+    ReservationModule,
   ],
 })
 export class ApiV1Module {}

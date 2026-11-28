@@ -1,0 +1,33 @@
+import { Controller } from '@nestjs/common';
+import { MessagePattern, Payload } from '@nestjs/microservices';
+
+import { ReservationService } from '../service/reservation.service';
+import { GetReservationDto } from './dto/get-reservation.dto';
+import { ReleaseReservationDto } from './dto/release-reservation.dto';
+import { ReserveDto } from './dto/reserve.dto';
+import { SettleReservationDto } from './dto/settle-reservation.dto';
+
+@Controller()
+export class ReservationController {
+  constructor(private readonly service: ReservationService) {}
+
+  @MessagePattern({ cmd: 'store.reservation.reserve' })
+  reserve(@Payload() input: ReserveDto) {
+    return this.service.reserve(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.get' })
+  get(@Payload() input: GetReservationDto) {
+    return this.service.get(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.settle' })
+  settle(@Payload() input: SettleReservationDto) {
+    return this.service.settle(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.release' })
+  release(@Payload() input: ReleaseReservationDto) {
+    return this.service.release(input);
+  }
+}

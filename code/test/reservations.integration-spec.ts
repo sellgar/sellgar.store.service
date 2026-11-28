@@ -1,0 +1,342 @@
+import 'reflect-metadata';
+
+import { beforeAll, afterAll, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
+import { config } from 'dotenv';
+import { DataSource } from 'typeorm';
+import { OutboxWriter } from '@sellgar/outbox';
+
+import { StoreDatabaseOptions } from '../src/database/store-database.options';
+import { InventoryReservations1795824000000 } from '../src/database/migrations/1795824000000-inventory-reservations';
+import { STORE_OUTBOX_OPTIONS } from '../src/integration/outbox/store-outbox.options';
+import { CommandRequestRepository } from '../src/api/v1/store-product/repository/command-request.repository';
+import { InventoryRepository } from '../src/api/v1/store-product/repository/inventory.repository';
+import { StoreEventRepository } from '../src/api/v1/store-product/repository/store-event.repository';
+import { CommandFactory } from '../src/api/v1/store-product/service/command/command.factory';
+import { ReservationEventsRepository } from '../src/api/v1/reservation/repository/reservation-events.repository';
+import { ReservationQueryRepository } from '../src/api/v1/reservation/repository/reservation-query.repository';
+import { ReservationStockRepository } from '../src/api/v1/reservation/repository/reservation-stock.repository';
+import { ReservationRepository } from '../src/api/v1/reservation/repository/reservation.repository';
+import { ReserveCommand } from '../src/api/v1/reservation/service/command/reserve.command';
+import { ReservationStateMachine } from '../src/api/v1/reservation/service/reservation-state-machine';
+import { ReservationService } from '../src/api/v1/reservation/service/reservation.service';
+
+config({ path: '.env', quiet: true });
+
+describe('Order inventory reservations in PostgreSQL', () => {
+  const schema = `store_reservation_test_${randomUUID().replace(/-/g, '')}`;
+  let source: DataSource;
+  let service: ReservationService;
+  let events: ReservationEventsRepository;
+
+  beforeAll(async () => {
+    const control = await new DataSource({
+      ...StoreDatabaseOptions.create(process.env),
+      entities: [],
+      migrations: [],
+    }).initialize();
+    await control.query(`CREATE SCHEMA "${schema}"`);
+    await control.destroy();
+    source = await new DataSource(
+      StoreDatabaseOptions.create({ ...process.env, STORE_DATABASE_SCHEMA: schema }),
+    ).initialize();
+    await source.runMigrations();
+    const runner = source.createQueryRunner();
+    try {
+      await new InventoryReservations1795824000000().down(runner);
+      await new InventoryReservations1795824000000().up(runner);
+    } finally {
+      await runner.release();
+    }
+    await source.query("INSERT INTO currency(code,value) VALUES ('RUB','Рубль')");
+
+    const commands = new CommandRequestRepository(source);
+    const inventory = new InventoryRepository(
+      commands,
+      new StoreEventRepository(new OutboxWriter(STORE_OUTBOX_OPTIONS)),
+    );
+    const queries = new ReservationQueryRepository(source);
+    events = new ReservationEventsRepository(new OutboxWriter(STORE_OUTBOX_OPTIONS));
+    service = new ReservationService(
+      new ReservationRepository(
+        commands,
+        queries,
+        new ReservationStockRepository(),
+        inventory,
+        events,
+        new ReservationStateMachine(),
+      ),
+      queries,
+      new CommandFactory(),
+    );
+  });
+
+  afterAll(async () => {
+    if (source?.isInitialized) {
+      await source.query(`DROP SCHEMA "${schema}" CASCADE`);
+      await source.destroy();
+    }
+  });
+
+  async function fixture(quantities = [5]): Promise<ReserveCommand> {
+    const shopUuid = randomUUID(),
+      productUuid = randomUUID(),
+      variantUuid = randomUUID();
+    const storeProductUuid = randomUUID(),
+      offerUuid = randomUUID();
+    await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Shop')", [shopUuid]);
+    await source.query(
+      "INSERT INTO product_snapshot(product_uuid,source_version,name,status) VALUES ($1,1,'Product','active')",
+      [productUuid],
+    );
+    await source.query(
+      "INSERT INTO variant_snapshot(variant_uuid,product_uuid,source_version,name,status) VALUES ($1,$2,1,'Variant','active')",
+      [variantUuid, productUuid],
+    );
+    await source.query('INSERT INTO store_product(uuid,shop_uuid,product_uuid) VALUES ($1,$2,$3)', [
+      storeProductUuid,
+      shopUuid,
+      productUuid,
+    ]);
+    await source.query(
+      'INSERT INTO store_offer(uuid,store_product_uuid,product_uuid,variant_uuid) VALUES ($1,$2,$3,$4)',
+      [offerUuid, storeProductUuid, productUuid, variantUuid],
+    );
+
+    const items = [];
+    for (let index = 0; index < quantities.length; index++) {
+      const recordUuid = randomUUID();
+      await source.query('INSERT INTO accounting_record(uuid,offer_uuid,article,"order") VALUES ($1,$2,$3,$4)', [
+        recordUuid,
+        offerUuid,
+        recordUuid,
+        index,
+      ]);
+      await source.query('INSERT INTO record_inventory(record_uuid,quantity) VALUES ($1,$2)', [
+        recordUuid,
+        quantities[index],
+      ]);
+      await source.query("INSERT INTO price_history(record_uuid,value,currency_code) VALUES ($1,'125.50','RUB')", [
+        recordUuid,
+      ]);
+      items.push({ recordUuid, quantity: 1 });
+    }
+
+    return { commandId: randomUUID(), reservationUuid: randomUUID(), orderUuid: randomUUID(), shopUuid, items };
+  }
+
+  async function stock(recordUuid: string) {
+    const [row] = await source.query('SELECT quantity,reserved,version FROM record_inventory WHERE record_uuid=$1', [
+      recordUuid,
+    ]);
+    return row;
+  }
+
+  it('reserves stock without changing price or physical quantity, with atomic movements and outbox', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 3;
+    const result = await service.reserve(command);
+    expect(result).toMatchObject({
+      uuid: command.reservationUuid,
+      orderUuid: command.orderUuid,
+      status: 'active',
+      version: 1,
+    });
+    expect(result.items).toEqual([{ ...command.items[0], acceptedQuantity: 0, releasedQuantity: 0 }]);
+    expect(result).not.toHaveProperty('price');
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 3, version: 2 });
+    const [movement] = await source.query(
+      'SELECT type,source_type,source_uuid,quantity_delta,reserved_delta FROM inventory_movement WHERE source_uuid=$1',
+      [command.orderUuid],
+    );
+    expect(movement).toMatchObject({
+      type: 'reserve',
+      source_type: 'order',
+      source_uuid: command.orderUuid,
+      quantity_delta: 0,
+      reserved_delta: 3,
+    });
+    const [event] = await source.query('SELECT schema_version,payload FROM outbox_event WHERE aggregate_uuid=$1', [
+      command.reservationUuid,
+    ]);
+    expect(event.schema_version).toBe(1);
+    expect(event.payload.status).toBe('active');
+    expect((await service.get(command)).items).toEqual(result.items);
+  });
+
+  it('executes concurrent duplicates and reordered items only once', async () => {
+    const command = await fixture([5, 5]);
+    const results = await Promise.all([
+      service.reserve(command),
+      service.reserve({ ...command, items: [...command.items].reverse() }),
+    ]);
+    expect(results[0]).toEqual(results[1]);
+    await service.reserve({ ...command, commandId: randomUUID() });
+    for (const item of command.items) expect(await stock(item.recordUuid)).toMatchObject({ reserved: 1, version: 2 });
+    const [{ count }] = await source.query('SELECT count(*)::int AS count FROM outbox_event WHERE aggregate_uuid=$1', [
+      command.reservationUuid,
+    ]);
+    expect(count).toBe(1);
+  });
+
+  it('rejects another request under the same command or reservation and another reservation for the Order', async () => {
+    const command = await fixture();
+    await service.reserve(command);
+    const changed = { ...command, items: [{ ...command.items[0], quantity: 2 }] };
+    await expect(service.reserve(changed)).rejects.toThrow('another request');
+    await expect(service.reserve({ ...changed, commandId: randomUUID() })).rejects.toThrow('different contents');
+    await expect(
+      service.reserve({ ...command, commandId: randomUUID(), reservationUuid: randomUUID() }),
+    ).rejects.toThrow('another reservation');
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 1, version: 2 });
+  });
+
+  it('gives the last unit to one competing Order only', async () => {
+    const command = await fixture([1]);
+    const competitor = { ...command, commandId: randomUUID(), orderUuid: randomUUID(), reservationUuid: randomUUID() };
+    const results = await Promise.allSettled([service.reserve(command), service.reserve(competitor)]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 1, reserved: 1, version: 2 });
+  });
+
+  it('does not reserve part of a basket when any requested quantity is unavailable', async () => {
+    const command = await fixture([5, 0]);
+    await expect(service.reserve(command)).rejects.toThrow('Insufficient');
+    for (const item of command.items) expect(await stock(item.recordUuid)).toMatchObject({ reserved: 0, version: 1 });
+    const [row] = await source.query('SELECT count(*)::int AS count FROM inventory_reservation WHERE uuid=$1', [
+      command.reservationUuid,
+    ]);
+    expect(row.count).toBe(0);
+  });
+
+  it('rolls back inventory, history, command receipt and outbox when completion fails', async () => {
+    const command = await fixture();
+    const spy = jest.spyOn(events, 'changed').mockRejectedValueOnce(new Error('outbox unavailable'));
+    try {
+      await expect(service.reserve(command)).rejects.toThrow('outbox unavailable');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 0, version: 1 });
+    for (const [table, column, uuid] of [
+      ['inventory_reservation', 'uuid', command.reservationUuid],
+      ['inventory_movement', 'source_uuid', command.orderUuid],
+      ['command_request', 'command_id', command.commandId],
+    ]) {
+      const [{ count }] = await source.query(`SELECT count(*)::int AS count FROM ${table} WHERE ${column}=$1`, [uuid]);
+      expect(count).toBe(0);
+    }
+  });
+
+  it('releases only its own reservation exactly once', async () => {
+    const command = await fixture();
+    const other = { ...command, commandId: randomUUID(), reservationUuid: randomUUID(), orderUuid: randomUUID() };
+    await service.reserve(command);
+    await service.reserve(other);
+    const release = { ...command, commandId: randomUUID() };
+    const first = await service.release(release);
+    expect(first.status).toBe('released');
+    expect(await service.release(release)).toEqual(first);
+    await service.release({ ...release, commandId: randomUUID() });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 1, version: 4 });
+    expect((await service.get(other)).status).toBe('active');
+  });
+
+  it('keeps a cancellation tombstone and rejects a late reserve with a different reservation id for the same Order', async () => {
+    const command = await fixture();
+    const result = await service.release({ ...command, commandId: randomUUID() });
+    expect(result).toMatchObject({ status: 'released', items: [] });
+    expect((await service.reserve(command)).status).toBe('released');
+    await expect(
+      service.reserve({ ...command, commandId: randomUUID(), reservationUuid: randomUUID() }),
+    ).rejects.toThrow('another reservation');
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 0, version: 1 });
+  });
+
+  it('settles accepted and refused quantities without double sale or release', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 4;
+    await service.reserve(command);
+    const settle = {
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 3, releasedQuantity: 1 }],
+    };
+    const result = await service.settle(settle);
+    expect(result).toMatchObject({ status: 'settled', version: 2, items: [settle.items[0]] });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 0, version: 4 });
+    expect(await service.settle(settle)).toEqual(result);
+    await service.settle({ ...settle, commandId: randomUUID() });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 0, version: 4 });
+    await expect(
+      service.settle({
+        ...settle,
+        commandId: randomUUID(),
+        items: [{ ...settle.items[0], acceptedQuantity: 2, releasedQuantity: 2 }],
+      }),
+    ).rejects.toThrow('another settlement');
+    await expect(service.release({ ...command, commandId: randomUUID() })).rejects.toThrow('transition');
+    expect((await service.reserve({ ...command, commandId: randomUUID() })).status).toBe('settled');
+  });
+
+  it('rejects incomplete, excessive or foreign settlement without changing inventory', async () => {
+    const command = await fixture([5, 5]);
+    await service.reserve(command);
+    const lines = command.items.map((item) => ({
+      recordUuid: item.recordUuid,
+      acceptedQuantity: 1,
+      releasedQuantity: 0,
+    }));
+    for (const items of [
+      lines.slice(0, 1),
+      [{ ...lines[0], acceptedQuantity: 2 }, lines[1]],
+      [{ ...lines[0], recordUuid: randomUUID() }, lines[1]],
+    ]) {
+      await expect(service.settle({ ...command, commandId: randomUUID(), items })).rejects.toThrow();
+    }
+    for (const item of command.items)
+      expect(await stock(item.recordUuid)).toMatchObject({ quantity: 5, reserved: 1, version: 2 });
+  });
+
+  it('serializes competing final settlement and release', async () => {
+    const command = await fixture();
+    await service.reserve(command);
+    const results = await Promise.allSettled([
+      service.settle({
+        ...command,
+        commandId: randomUUID(),
+        items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 1, releasedQuantity: 0 }],
+      }),
+      service.release({ ...command, commandId: randomUUID() }),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const current = await service.get(command);
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({
+      quantity: current.status === 'settled' ? 4 : 5,
+      reserved: 0,
+      version: 3,
+    });
+  });
+
+  it('rejects foreign shop and unavailable sales before reserving', async () => {
+    const command = await fixture();
+    await expect(service.reserve({ ...command, shopUuid: randomUUID() })).rejects.toThrow('this shop');
+    await source.query(
+      'UPDATE store_offer SET showing=false WHERE uuid=(SELECT offer_uuid FROM accounting_record WHERE uuid=$1)',
+      [command.items[0].recordUuid],
+    );
+    await expect(service.reserve(command)).rejects.toThrow('unavailable');
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 0, version: 1 });
+  });
+
+  it('does not expose or mutate another order/shop reservation', async () => {
+    const command = await fixture();
+    await service.reserve(command);
+    await expect(service.get({ ...command, orderUuid: randomUUID() })).rejects.toThrow('not found');
+    await expect(service.release({ ...command, commandId: randomUUID(), shopUuid: randomUUID() })).rejects.toThrow(
+      'not found',
+    );
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 1, version: 2 });
+  });
+});
