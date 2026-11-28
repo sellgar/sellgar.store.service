@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { CommandFactory } from '../../store-product/service/command/command.factory';
 import { ReservationQueryRepository } from '../repository/reservation-query.repository';
 import { ReservationRepository } from '../repository/reservation.repository';
+import { ReservationItemsCommand } from './command/reservation-items.command';
 import { ReserveCommand } from './command/reserve.command';
 import { ReservationMutationCommand } from './command/reservation-mutation.command';
 import { ReservationScopeCommand } from './command/reservation-scope.command';
@@ -18,6 +19,14 @@ export class ReservationService {
 
   async reserve(input: ReserveCommand) {
     return this.repository.reserve(await this.commands.create(ReserveCommand, input));
+  }
+
+  async releaseItems(input: ReservationItemsCommand) {
+    return this.repository.releaseItems(await this.commands.create(ReservationItemsCommand, input));
+  }
+
+  async restock(input: ReservationItemsCommand) {
+    return this.repository.restock(await this.commands.create(ReservationItemsCommand, input));
   }
 
   async get(input: ReservationScopeCommand) {

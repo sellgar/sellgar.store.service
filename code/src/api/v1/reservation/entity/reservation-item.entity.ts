@@ -21,4 +21,9 @@ export class ReservationItemEntity {
   @IsInt()
   @Min(0)
   releasedQuantity: number;
+
+  @Expose()
+  @IsInt()
+  @Min(0)
+  restockedQuantity: number;
 }

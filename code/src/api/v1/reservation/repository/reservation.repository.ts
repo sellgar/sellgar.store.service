@@ -11,6 +11,7 @@ import { ReservationStatus } from '../enum/reservation-status.enum';
 import { ReserveCommand } from '../service/command/reserve.command';
 import { ReservationMutationCommand } from '../service/command/reservation-mutation.command';
 import { SettleReservationCommand } from '../service/command/settle-reservation.command';
+import { ReservationItemsCommand } from '../service/command/reservation-items.command';
 import { ReservationStateMachine } from '../service/reservation-state-machine';
 import { ReservationEventsRepository } from './reservation-events.repository';
 import { ReservationQueryRepository } from './reservation-query.repository';
@@ -93,7 +94,8 @@ export class ReservationRepository {
         const original = current.items[index];
         if (
           item.recordUuid !== original.recordUuid ||
-          item.acceptedQuantity + item.releasedQuantity !== original.quantity
+          item.acceptedQuantity + item.releasedQuantity !== original.quantity ||
+          item.releasedQuantity < original.releasedQuantity
         )
           throw new ConflictException('Settlement quantities differ from the reservation');
         if (
@@ -108,7 +110,9 @@ export class ReservationRepository {
         manager,
         items.map((item) => item.recordUuid),
       );
-      for (const item of items) {
+      for (let index = 0; index < items.length; index++) {
+        const item = items[index];
+        const newlyReleased = item.releasedQuantity - current.items[index].releasedQuantity;
         if (item.acceptedQuantity > 0)
           await this.inventory.applyReservationMovement(
             manager,
@@ -117,11 +121,11 @@ export class ReservationRepository {
             InventoryMovementType.SALE,
             command.orderUuid,
           );
-        if (item.releasedQuantity > 0)
+        if (newlyReleased > 0)
           await this.inventory.applyReservationMovement(
             manager,
             item.recordUuid,
-            item.releasedQuantity,
+            newlyReleased,
             InventoryMovementType.RELEASE,
             command.orderUuid,
           );
@@ -167,10 +171,11 @@ export class ReservationRepository {
         current.items.map((item) => item.recordUuid),
       );
       for (const item of current.items) {
+        if (item.quantity === item.releasedQuantity) continue;
         await this.inventory.applyReservationMovement(
           manager,
           item.recordUuid,
-          item.quantity,
+          item.quantity - item.releasedQuantity,
           InventoryMovementType.RELEASE,
           command.orderUuid,
         );
@@ -181,6 +186,60 @@ export class ReservationRepository {
       );
       await this.updateStatus(manager, command.reservationUuid, status);
 
+      return this.complete(manager, command);
+    });
+  }
+
+  releaseItems(command: ReservationItemsCommand): Promise<ReservationEntity> {
+    return this.mutateItems(command, 'releaseItems');
+  }
+
+  restock(command: ReservationItemsCommand): Promise<ReservationEntity> {
+    return this.mutateItems(command, 'restock');
+  }
+
+  private mutateItems(command: ReservationItemsCommand, kind: 'releaseItems' | 'restock'): Promise<ReservationEntity> {
+    const items = [...command.items].sort((a, b) => a.recordUuid.localeCompare(b.recordUuid));
+    const request = { ...command, items };
+    return this.commands.execute(request, `store.reservation.${kind}`, ReservationEntity, async (manager) => {
+      await this.lock(manager, command);
+      const current = await this.queries.get(command, manager);
+      if (current.status !== (kind === 'restock' ? ReservationStatus.SETTLED : ReservationStatus.ACTIVE))
+        throw new ConflictException('Reservation is not available for this operation');
+      await this.stock.lockHeld(
+        manager,
+        items.map((item) => item.recordUuid),
+      );
+      for (const item of items) {
+        const original = current.items.find((entry) => entry.recordUuid === item.recordUuid);
+        const available =
+          original &&
+          (kind === 'restock'
+            ? original.acceptedQuantity - original.restockedQuantity
+            : original.quantity - original.releasedQuantity);
+        if (!original || item.quantity > available!)
+          throw new ConflictException('Operation exceeds the remaining reservation quantities');
+        if (kind === 'restock') {
+          await this.inventory.receiveOrderReturn(manager, item.recordUuid, item.quantity, command.orderUuid);
+          await manager.query(
+            'UPDATE inventory_reservation_item SET restocked_quantity=restocked_quantity+$3 WHERE reservation_uuid=$1 AND record_uuid=$2',
+            [command.reservationUuid, item.recordUuid, item.quantity],
+          );
+        } else {
+          await this.inventory.applyReservationMovement(
+            manager,
+            item.recordUuid,
+            item.quantity,
+            InventoryMovementType.RELEASE,
+            command.orderUuid,
+          );
+          await manager.query(
+            'UPDATE inventory_reservation_item SET released_quantity=released_quantity+$3 WHERE reservation_uuid=$1 AND record_uuid=$2',
+            [command.reservationUuid, item.recordUuid, item.quantity],
+          );
+        }
+      }
+      await this.updateStatus(manager, command.reservationUuid, current.status);
       return this.complete(manager, command);
     });
   }

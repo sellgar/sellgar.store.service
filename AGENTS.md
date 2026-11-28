@@ -142,7 +142,7 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 ## Резервы заказов
 
 - RMQ `store.reservation.reserve/get/release/settle` — внутренние интеграционные
-  команды. В gateway они пока не открываются; Order ещё не реализован.
+  команды. В gateway они не открываются; их вызывает Order orchestration.
 - Резерв относится к одному orderUuid и shopUuid, содержит целый набор recordUuid.
   Нельзя зарезервировать часть набора при отказе другой строки.
 - FSM: active → settled/released; отмена до создания оставляет released tombstone.
@@ -165,3 +165,14 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 - CI/CD и конфигурация описаны в разделе «CI и доставка» README. Python/smoke wrappers удалены; команды Helm/kubectl видны в общих workflows.
 
 - Самостоятельные списки используют @sellgar/pagination: limit/nextToken, ответ items/meta, без totalRows и COUNT всей выборки. HMAC-ключ приходит только из Secret. Подробности — README. Вложенные коллекции и снимки не пагинировать.
+
+- Order management добавляет `store.reservation.releaseItems` и `store.reservation.restock`:
+  scope + commandId + items[{recordUuid,quantity}] с положительными дельтами.
+  releaseItems оставляет резерв active и освобождает только заданные удержанные единицы.
+- Итоговый settle использует ORIGINAL quantity = accepted + total released. Ранее
+  освобождённое не освобождается повторно; полный release учитывает эту же историю.
+- restock допускается только для settled резерва, cumulative receipt <= accepted.
+  Order дополнительно ограничивает receipt уже согласованным return. Приход создаёт
+  inventory_movement receipt с sourceType=order; refund не вызывает restock.
+- `restockedQuantity` возвращается отдельно для каждой строки резерва. История receipt
+  защищена от удаления обратной миграцией. Повтор команды не повторяет движение.

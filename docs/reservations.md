@@ -127,3 +127,15 @@ RMQ smoke — ручная runtime-проверка без добавления 
 
 Dev VM, пользовательская схема и рабочие очереди не мигрировались. Изменения не
 опубликованы; подключение Cart/Order/Payment — следующие этапы.
+
+## Order administration
+
+`store.reservation.releaseItems` and `store.reservation.restock` accept the same scope as reserve,
+plus commandId and positive quantity deltas in items. Partial release preserves the active reservation.
+Final settle still covers every original line and receives total released quantities, including earlier
+reductions; it applies only newly released units. Full release also subtracts already released units.
+
+Restock is an explicit physical receipt after final settlement. Cumulative restocked quantity cannot exceed
+accepted quantity. Order must separately verify that the corresponding units were approved for return.
+The command does not initiate or confirm money movement. The new restockedQuantity field is part of
+internal ReservationEntity; external consumers must apply the new migration before calling these commands.

@@ -7,6 +7,7 @@ import { DataSource } from 'typeorm';
 import { OutboxWriter } from '@sellgar/outbox';
 
 import { StoreDatabaseOptions } from '../src/database/store-database.options';
+import { OrderReturnStock1796000000000 } from '../src/database/migrations/1796000000000-order-return-stock';
 import { InventoryReservations1795824000000 } from '../src/database/migrations/1795824000000-inventory-reservations';
 import { STORE_OUTBOX_OPTIONS } from '../src/integration/outbox/store-outbox.options';
 import { CommandRequestRepository } from '../src/api/v1/store-product/repository/command-request.repository';
@@ -43,8 +44,10 @@ describe('Order inventory reservations in PostgreSQL', () => {
     await source.runMigrations();
     const runner = source.createQueryRunner();
     try {
+      await new OrderReturnStock1796000000000().down(runner);
       await new InventoryReservations1795824000000().down(runner);
       await new InventoryReservations1795824000000().up(runner);
+      await new OrderReturnStock1796000000000().up(runner);
     } finally {
       await runner.release();
     }
@@ -142,7 +145,9 @@ describe('Order inventory reservations in PostgreSQL', () => {
       status: 'active',
       version: 1,
     });
-    expect(result.items).toEqual([{ ...command.items[0], acceptedQuantity: 0, releasedQuantity: 0 }]);
+    expect(result.items).toEqual([
+      { ...command.items[0], acceptedQuantity: 0, releasedQuantity: 0, restockedQuantity: 0 },
+    ]);
     expect(result).not.toHaveProperty('price');
     expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 3, version: 2 });
     const [movement] = await source.query(
@@ -338,5 +343,76 @@ describe('Order inventory reservations in PostgreSQL', () => {
       'not found',
     );
     expect(await stock(command.items[0].recordUuid)).toMatchObject({ reserved: 1, version: 2 });
+  });
+  it('releases selected units early without consuming the remaining stock, then settles only held units', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 4;
+    await service.reserve(command);
+    const release = {
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, quantity: 1 }],
+    };
+    await service.releaseItems(release);
+    expect(await service.releaseItems(release)).toMatchObject({ status: 'active' });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 3 });
+    const rollbackRunner = source.createQueryRunner();
+    try {
+      await expect(new OrderReturnStock1796000000000().down(rollbackRunner)).rejects.toThrow('active partial release');
+    } finally {
+      await rollbackRunner.release();
+    }
+    await service.settle({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 2, releasedQuantity: 2 }],
+    });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 3, reserved: 0 });
+    await expect(service.releaseItems({ ...release, commandId: randomUUID() })).rejects.toThrow('available');
+  });
+
+  it('receives physical returned stock separately, exactly once, and never above delivered quantity', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 2;
+    await service.reserve(command);
+    const receipt = {
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, quantity: 1 }],
+    };
+    await expect(service.restock(receipt)).rejects.toThrow('available');
+    await service.settle({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 2, releasedQuantity: 0 }],
+    });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 3, reserved: 0 });
+    await service.restock(receipt);
+    await service.restock(receipt);
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 4, reserved: 0 });
+    const rollbackRunner = source.createQueryRunner();
+    try {
+      await expect(new OrderReturnStock1796000000000().down(rollbackRunner)).rejects.toThrow('physical return');
+    } finally {
+      await rollbackRunner.release();
+    }
+    await expect(
+      service.restock({ ...receipt, commandId: randomUUID(), items: [{ ...receipt.items[0], quantity: 2 }] }),
+    ).rejects.toThrow('exceeds');
+    await service.restock({ ...receipt, commandId: randomUUID() });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 0 });
+  });
+
+  it('does not release already released units twice on full cancellation', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 3;
+    await service.reserve(command);
+    await service.releaseItems({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, quantity: 2 }],
+    });
+    await service.release({ ...command, commandId: randomUUID() });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 0 });
   });
 });

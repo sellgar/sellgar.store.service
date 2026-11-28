@@ -71,6 +71,33 @@ export class InventoryRepository {
     );
   }
 
+  async receiveOrderReturn(
+    manager: EntityManager,
+    recordUuid: string,
+    quantity: number,
+    orderUuid: string,
+  ): Promise<RecordInventoryEntity> {
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647)
+      throw new BadRequestException('Invalid return quantity');
+    const inventory = await manager.findOne(RecordInventoryModel, {
+      where: { recordUuid },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!inventory) throw new BadRequestException('Accounting record inventory is missing');
+    return this.write(
+      manager,
+      inventory,
+      { quantity, reserved: 0 },
+      {
+        recordUuid,
+        type: InventoryMovementType.RECEIPT,
+        sourceType: InventoryMovementSourceType.ORDER,
+        sourceUuid: orderUuid,
+        reason: 'Physical receipt of returned order items',
+      },
+    );
+  }
+
   private async write(
     manager: EntityManager,
     inventory: RecordInventoryModel,

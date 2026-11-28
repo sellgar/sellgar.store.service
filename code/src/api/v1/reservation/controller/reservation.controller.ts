@@ -1,6 +1,7 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 
+import { ReservationItemsCommand } from '../service/command/reservation-items.command';
 import { ReservationService } from '../service/reservation.service';
 import { GetReservationDto } from './dto/get-reservation.dto';
 import { ReleaseReservationDto } from './dto/release-reservation.dto';
@@ -14,6 +15,16 @@ export class ReservationController {
   @MessagePattern({ cmd: 'store.reservation.reserve' })
   reserve(@Payload() input: ReserveDto) {
     return this.service.reserve(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.releaseItems' })
+  releaseItems(@Payload() input: ReservationItemsCommand) {
+    return this.service.releaseItems(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.restock' })
+  restock(@Payload() input: ReservationItemsCommand) {
+    return this.service.restock(input);
   }
 
   @MessagePattern({ cmd: 'store.reservation.get' })

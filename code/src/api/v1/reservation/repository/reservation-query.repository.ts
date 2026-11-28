@@ -18,7 +18,7 @@ export class ReservationQueryRepository {
         r.created_at AS "createdAt",r.updated_at AS "updatedAt",
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'recordUuid',i.record_uuid,'quantity',i.quantity,
-          'acceptedQuantity',i.accepted_quantity,'releasedQuantity',i.released_quantity
+          'acceptedQuantity',i.accepted_quantity,'releasedQuantity',i.released_quantity,'restockedQuantity',i.restocked_quantity
         ) ORDER BY i.record_uuid) FROM inventory_reservation_item i WHERE i.reservation_uuid=r.uuid),'[]'::jsonb) AS items
       FROM inventory_reservation r WHERE r.uuid=$1 AND r.order_uuid=$2 AND r.shop_uuid=$3`,
       [scope.reservationUuid, scope.orderUuid, scope.shopUuid],
