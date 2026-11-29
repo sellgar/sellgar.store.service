@@ -18,12 +18,17 @@ Order фиксирует согласованную цену из серверн
 ## Данные и FSM
 
 Один `reservationUuid` и один `orderUuid` идентифицируют резерв одного `shopUuid`.
-Строки: `recordUuid`, исходное `quantity`, итоговые `acceptedQuantity` и
-`releasedQuantity`. Повтор с другими исходными строками запрещён.
+Строки: `recordUuid`, накопленное `quantity`, итоговые `acceptedQuantity` и
+`releasedQuantity`. `quantity` считает все когда-либо зарезервированные единицы:
+добавление увеличивает quantity, уменьшение увеличивает releasedQuantity.
+У активного резерва удержано `quantity - releasedQuantity`. Первоначальный
+коммерческий snapshot принадлежит Order и не изменяется. Повтор reserve с другим
+первоначальным набором запрещён; изменения выполняются отдельной командой adjust.
 
 Переходы:
 
 - отсутствует + reserve → active;
+- active + adjust → active; полный нулевой target → released;
 - active + settle → settled: для каждой строки accepted + released = quantity;
 - active + release → released: всё количество освобождено;
 - отсутствует + release → released: сохраняется отметка отмены; запоздалый reserve
@@ -74,6 +79,7 @@ Scope — `{reservationUuid, orderUuid, shopUuid}`; ответ — объект 
 | cmd | Дополнительные поля |
 | --- | --- |
 | store.reservation.reserve | commandId, items: [{recordUuid, quantity}] |
+| store.reservation.adjust | commandId, items: [{recordUuid, quantity >= 0}] — полный целевой набор существующих строк |
 | store.reservation.get | нет |
 | store.reservation.release | commandId |
 | store.reservation.settle | commandId, items: [{recordUuid, acceptedQuantity, releasedQuantity}] |
@@ -81,7 +87,7 @@ Scope — `{reservationUuid, orderUuid, shopUuid}`; ответ — объект 
 UUID нормализуются до lowercase до проверки уникальности. Количества — integer
 в диапазоне PostgreSQL int; при reserve > 0, при settle >= 0. Дубли строк,
 чужой магазин, другой состав существующего резерва и неполный settle отклоняются.
-При settle acceptedQuantity + releasedQuantity равны исходному quantity каждой
+При settle acceptedQuantity + releasedQuantity равны накопленному quantity каждой
 строки. Частичное завершение отдельных строк несколькими командами пока не входит
 в контракт.
 
@@ -134,6 +140,22 @@ Dev VM, пользовательская схема и рабочие очере
 plus commandId and positive quantity deltas in items. Partial release preserves the active reservation.
 Final settle still covers every original line and receives total released quantities, including earlier
 reductions; it applies only newly released units. Full release also subtracts already released units.
+
+`store.reservation.adjust` saves the complete target quantities of every existing reservation line.
+Zero excludes a line from the held quantities without deleting its history. New record UUIDs are rejected.
+Only an active reservation can be adjusted; all-zero targets release it permanently. The command checks
+catalog eligibility and available inventory only for positive differences, and releases negative differences.
+Inventory rows for all differences are locked together in UUID order after the catalog locks for additions.
+The entire target, movements, reservation version, receipt and outbox are committed atomically; any shortage
+or write failure preserves the previous reservation. A new command with the same target is a no-op with no
+new version, movement or event; replaying a command ID returns its saved receipt.
+
+For 4 → 2 → 3 the reservation line becomes quantity=5, releasedQuantity=2 and held=3. Settlement accepts
+acceptedQuantity=3/releasedQuantity=2. Cumulative quantity cannot exceed 2147483647, even if the held target
+is lower. Order must send cumulative cancelled quantities to settlement instead of subtracting accepted
+quantities from its original snapshot. Order alone permits increases before payment and requires a new
+order for increases after payment; Store has no payment state. Deploy Store support before enabling Order
+adjustments. No schema migration is required: the existing quantity and release constraints support this model.
 
 Restock is an explicit physical receipt after final settlement. Cumulative restocked quantity cannot exceed
 accepted quantity. Order must separately verify that the corresponding units were approved for return.

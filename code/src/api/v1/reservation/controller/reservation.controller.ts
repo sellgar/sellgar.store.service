@@ -7,6 +7,7 @@ import { GetReservationDto } from './dto/get-reservation.dto';
 import { ReleaseReservationDto } from './dto/release-reservation.dto';
 import { ReserveDto } from './dto/reserve.dto';
 import { SettleReservationDto } from './dto/settle-reservation.dto';
+import { AdjustReservationDto } from './dto/adjust-reservation.dto';
 
 @Controller()
 export class ReservationController {
@@ -20,6 +21,11 @@ export class ReservationController {
   @MessagePattern({ cmd: 'store.reservation.releaseItems' })
   releaseItems(@Payload() input: ReservationItemsCommand) {
     return this.service.releaseItems(input);
+  }
+
+  @MessagePattern({ cmd: 'store.reservation.adjust' })
+  adjust(@Payload() input: AdjustReservationDto) {
+    return this.service.adjust(input);
   }
 
   @MessagePattern({ cmd: 'store.reservation.restock' })

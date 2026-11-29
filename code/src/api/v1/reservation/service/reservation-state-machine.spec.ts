@@ -12,6 +12,7 @@ describe('Reservation FSM', () => {
     [null, ReservationEvent.RESERVE, ReservationStatus.ACTIVE],
     [null, ReservationEvent.RELEASE, ReservationStatus.RELEASED],
     [ReservationStatus.ACTIVE, ReservationEvent.RESERVE, ReservationStatus.ACTIVE],
+    [ReservationStatus.ACTIVE, ReservationEvent.ADJUST, ReservationStatus.ACTIVE],
     [ReservationStatus.ACTIVE, ReservationEvent.SETTLE, ReservationStatus.SETTLED],
     [ReservationStatus.ACTIVE, ReservationEvent.RELEASE, ReservationStatus.RELEASED],
     [ReservationStatus.SETTLED, ReservationEvent.RESERVE, ReservationStatus.SETTLED],
@@ -24,6 +25,9 @@ describe('Reservation FSM', () => {
 
   it.each([
     [null, ReservationEvent.SETTLE],
+    [null, ReservationEvent.ADJUST],
+    [ReservationStatus.SETTLED, ReservationEvent.ADJUST],
+    [ReservationStatus.RELEASED, ReservationEvent.ADJUST],
     [ReservationStatus.RELEASED, ReservationEvent.SETTLE],
     [ReservationStatus.SETTLED, ReservationEvent.RELEASE],
   ])('rejects %s + %s', (status, event) => {

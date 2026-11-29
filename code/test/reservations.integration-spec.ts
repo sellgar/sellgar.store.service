@@ -415,4 +415,208 @@ describe('Order inventory reservations in PostgreSQL', () => {
     await service.release({ ...command, commandId: randomUUID() });
     expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 0 });
   });
+
+  it('adds only the reservation difference, preserves physical stock until settlement, and receives returns', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 2;
+    await service.reserve(command);
+    const adjustment = {
+      ...command,
+      commandId: randomUUID(),
+      items: [{ ...command.items[0], quantity: 3 }],
+    };
+    const result = await service.adjust(adjustment);
+    expect(result).toMatchObject({ status: 'active', version: 2, items: [{ quantity: 3, releasedQuantity: 0 }] });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 3, version: 3 });
+    expect(await service.adjust(adjustment)).toEqual(result);
+    await expect(service.adjust({ ...adjustment, items: [{ ...adjustment.items[0], quantity: 4 }] })).rejects.toThrow(
+      'another request',
+    );
+    await service.settle({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 3, releasedQuantity: 0 }],
+    });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 0 });
+    await service.restock({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ ...command.items[0], quantity: 1 }],
+    });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 3, reserved: 0 });
+  });
+
+  it('preserves cumulative reservations across decrease and increase before final settlement', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 4;
+    await service.reserve(command);
+    await service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 2 }] });
+    const result = await service.adjust({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ ...command.items[0], quantity: 3 }],
+    });
+    expect(result.items[0]).toMatchObject({ quantity: 5, releasedQuantity: 2 });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 3 });
+    await service.settle({
+      ...command,
+      commandId: randomUUID(),
+      items: [{ recordUuid: command.items[0].recordUuid, acceptedQuantity: 3, releasedQuantity: 2 }],
+    });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 0 });
+  });
+
+  it('does not check already held units or change versions, movements or events for the same target', async () => {
+    const command = await fixture([2]);
+    command.items[0].quantity = 2;
+    const before = await service.reserve(command);
+    const result = await service.adjust({ ...command, commandId: randomUUID() });
+    expect(result).toEqual(before);
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 2, version: 2 });
+    const [movements] = await source.query(
+      'SELECT count(*)::int AS count FROM inventory_movement WHERE source_uuid=$1',
+      [command.orderUuid],
+    );
+    const [outbox] = await source.query('SELECT count(*)::int AS count FROM outbox_event WHERE aggregate_uuid=$1', [
+      command.reservationUuid,
+    ]);
+    expect(movements.count).toBe(1);
+    expect(outbox.count).toBe(1);
+    await service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 1 }] });
+    await service.adjust({ ...command, commandId: randomUUID() });
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2, reserved: 2 });
+  });
+
+  it('rolls back the entire mixed target when any addition is unavailable', async () => {
+    const command = await fixture([5, 1]);
+    const before = await service.reserve(command);
+    const stocks = await Promise.all(command.items.map((item) => stock(item.recordUuid)));
+    await expect(
+      service.adjust({
+        ...command,
+        commandId: randomUUID(),
+        items: [
+          { ...command.items[0], quantity: 0 },
+          { ...command.items[1], quantity: 2 },
+        ],
+      }),
+    ).rejects.toThrow('Insufficient');
+    expect(await service.get(command)).toEqual(before);
+    expect(await Promise.all(command.items.map((item) => stock(item.recordUuid)))).toEqual(stocks);
+    const [movements] = await source.query(
+      'SELECT count(*)::int AS count FROM inventory_movement WHERE source_uuid=$1',
+      [command.orderUuid],
+    );
+    expect(movements.count).toBe(2);
+  });
+
+  it('serializes mixed additions and reductions from different orders under one inventory lock order', async () => {
+    const first = await fixture([3, 3]);
+    const second = { ...first, commandId: randomUUID(), reservationUuid: randomUUID(), orderUuid: randomUUID() };
+    await service.reserve(first);
+    await service.reserve(second);
+    const results = await Promise.all([
+      service.adjust({
+        ...first,
+        commandId: randomUUID(),
+        items: [
+          { ...first.items[0], quantity: 2 },
+          { ...first.items[1], quantity: 0 },
+        ],
+      }),
+      service.adjust({
+        ...second,
+        commandId: randomUUID(),
+        items: [
+          { ...second.items[0], quantity: 0 },
+          { ...second.items[1], quantity: 2 },
+        ],
+      }),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['active', 'active']);
+    for (const item of first.items) expect(await stock(item.recordUuid)).toMatchObject({ quantity: 3, reserved: 2 });
+  });
+
+  it('rolls back adjustment inventory and cumulative quantities when its outbox write fails', async () => {
+    const command = await fixture();
+    const before = await service.reserve(command);
+    const originalStock = await stock(command.items[0].recordUuid);
+    const fail = jest.spyOn(events, 'changed').mockRejectedValueOnce(new Error('adjustment outbox unavailable'));
+    try {
+      await expect(
+        service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 2 }] }),
+      ).rejects.toThrow('adjustment outbox unavailable');
+    } finally {
+      fail.mockRestore();
+    }
+    expect(await service.get(command)).toEqual(before);
+    expect(await stock(command.items[0].recordUuid)).toEqual(originalStock);
+  });
+
+  it('adjusts all zero targets into a terminal release without releasing earlier reductions twice', async () => {
+    const command = await fixture([5, 5]);
+    command.items[0].quantity = 3;
+    await service.reserve(command);
+    await service.releaseItems({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 1 }] });
+    const adjustment = {
+      ...command,
+      commandId: randomUUID(),
+      items: command.items.map((item) => ({ ...item, quantity: 0 })),
+    };
+    const result = await service.adjust(adjustment);
+    expect(result.status).toBe('released');
+    for (const item of result.items) expect(item.quantity).toBe(item.releasedQuantity);
+    for (const item of command.items) expect(await stock(item.recordUuid)).toMatchObject({ quantity: 5, reserved: 0 });
+    expect(await service.adjust(adjustment)).toEqual(result);
+    await expect(service.adjust({ ...adjustment, commandId: randomUUID() })).rejects.toThrow('transition');
+  });
+
+  it('allows reducing archived held stock but checks eligibility of added units', async () => {
+    const command = await fixture();
+    command.items[0].quantity = 2;
+    await service.reserve(command);
+    await source.query(`UPDATE store_product SET status='archived' WHERE shop_uuid=$1`, [command.shopUuid]);
+    await service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 1 }] });
+    await expect(service.adjust({ ...command, commandId: randomUUID() })).rejects.toThrow('unavailable');
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 5, reserved: 1 });
+  });
+
+  it('rejects missing and new adjustment lines and adjustments after settlement', async () => {
+    const command = await fixture([5, 5]);
+    const before = await service.reserve(command);
+    await expect(service.adjust({ ...command, commandId: randomUUID(), items: [command.items[0]] })).rejects.toThrow(
+      'every existing',
+    );
+    await expect(
+      service.adjust({
+        ...command,
+        commandId: randomUUID(),
+        items: [command.items[0], { recordUuid: randomUUID(), quantity: 0 }],
+      }),
+    ).rejects.toThrow('every existing');
+    expect(await service.get(command)).toEqual(before);
+    await service.settle({
+      ...command,
+      commandId: randomUUID(),
+      items: command.items.map((item) => ({
+        recordUuid: item.recordUuid,
+        acceptedQuantity: item.quantity,
+        releasedQuantity: 0,
+      })),
+    });
+    await expect(service.adjust({ ...command, commandId: randomUUID() })).rejects.toThrow('transition');
+  });
+
+  it('rejects cumulative reservation overflow without changing held stock', async () => {
+    const command = await fixture([2147483647]);
+    command.items[0].quantity = 2147483647;
+    await service.reserve(command);
+    await service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 1 }] });
+    const before = await service.get(command);
+    await expect(
+      service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 2 }] }),
+    ).rejects.toThrow('supported range');
+    expect(await service.get(command)).toEqual(before);
+    expect(await stock(command.items[0].recordUuid)).toMatchObject({ quantity: 2147483647, reserved: 1 });
+  });
 });

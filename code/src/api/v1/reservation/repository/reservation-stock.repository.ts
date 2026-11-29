@@ -5,7 +5,16 @@ import { ReserveItemCommand } from '../service/command/reserve-item.command';
 
 @Injectable()
 export class ReservationStockRepository {
-  async lockAvailable(manager: EntityManager, shopUuid: string, items: ReserveItemCommand[]): Promise<void> {
+  async lockAvailable(
+    manager: EntityManager,
+    shopUuid: string,
+    items: ReserveItemCommand[],
+    inventoryRecordUuids = items.map((item) => item.recordUuid),
+  ): Promise<void> {
+    if (items.length === 0) {
+      await this.lockHeld(manager, inventoryRecordUuids);
+      return;
+    }
     const recordUuids = items.map((item) => item.recordUuid).sort();
     const references: { productUuid: string; storeProductUuid: string; variantUuid: string; offerUuid: string }[] =
       await manager.query(
@@ -36,7 +45,7 @@ export class ReservationStockRepository {
     ]);
     await manager.query(
       'SELECT record_uuid FROM record_inventory WHERE record_uuid=ANY($1::uuid[]) ORDER BY record_uuid FOR UPDATE',
-      [recordUuids],
+      [[...new Set(inventoryRecordUuids)].sort()],
     );
 
     const rows: { recordUuid: string; quantity: number; reserved: number; sellable: boolean }[] = await manager.query(

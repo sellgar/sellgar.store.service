@@ -8,6 +8,7 @@ import { ReserveCommand } from './command/reserve.command';
 import { ReservationMutationCommand } from './command/reservation-mutation.command';
 import { ReservationScopeCommand } from './command/reservation-scope.command';
 import { SettleReservationCommand } from './command/settle-reservation.command';
+import { AdjustReservationCommand } from './command/adjust-reservation.command';
 
 @Injectable()
 export class ReservationService {
@@ -19,6 +20,10 @@ export class ReservationService {
 
   async reserve(input: ReserveCommand) {
     return this.repository.reserve(await this.commands.create(ReserveCommand, input));
+  }
+
+  async adjust(input: AdjustReservationCommand) {
+    return this.repository.adjust(await this.commands.create(AdjustReservationCommand, input));
   }
 
   async releaseItems(input: ReservationItemsCommand) {

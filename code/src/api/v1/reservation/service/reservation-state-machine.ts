@@ -8,6 +8,9 @@ export class ReservationStateMachine {
     switch (event) {
       case ReservationEvent.RESERVE:
         return status ?? ReservationStatus.ACTIVE;
+      case ReservationEvent.ADJUST:
+        if (status === ReservationStatus.ACTIVE) return ReservationStatus.ACTIVE;
+        break;
       case ReservationEvent.RELEASE:
         if (status !== ReservationStatus.SETTLED) return ReservationStatus.RELEASED;
         break;

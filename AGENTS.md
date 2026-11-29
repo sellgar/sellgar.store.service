@@ -141,7 +141,7 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 
 ## Резервы заказов
 
-- RMQ `store.reservation.reserve/get/release/settle` — внутренние интеграционные
+- RMQ `store.reservation.reserve/get/adjust/release/settle` — внутренние интеграционные
   команды. В gateway они не открываются; их вызывает Order orchestration.
 - Резерв относится к одному orderUuid и shopUuid, содержит целый набор recordUuid.
   Нельзя зарезервировать часть набора при отказе другой строки.
@@ -169,7 +169,15 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 - Order management добавляет `store.reservation.releaseItems` и `store.reservation.restock`:
   scope + commandId + items[{recordUuid,quantity}] с положительными дельтами.
   releaseItems оставляет резерв active и освобождает только заданные удержанные единицы.
-- Итоговый settle использует ORIGINAL quantity = accepted + total released. Ранее
+- `store.reservation.adjust` принимает полный целевой набор существующих строк с
+  quantity >= 0. Только active: добавляемая разница проверяется на доступность,
+  уменьшение освобождает резерв; всё применяется атомарно. Все нули закрывают резерв
+  как released. Новый SKU не добавляется; решение о допустимости изменения до оплаты
+  принадлежит Order. Тот же target не меняет version, movements или outbox.
+- `inventory_reservation_item.quantity` — накопленное число всех зарезервированных
+  единиц: добавление увеличивает quantity, уменьшение увеличивает releasedQuantity.
+  Текущее удержание = quantity - releasedQuantity; cumulative quantity <= PostgreSQL int.
+- Итоговый settle использует cumulative quantity = accepted + total released. Ранее
   освобождённое не освобождается повторно; полный release учитывает эту же историю.
 - restock допускается только для settled резерва, cumulative receipt <= accepted.
   Order дополнительно ограничивает receipt уже согласованным return. Приход создаёт
