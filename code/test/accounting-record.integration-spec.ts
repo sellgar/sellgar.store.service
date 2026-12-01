@@ -115,6 +115,327 @@ describe('Accounting records in PostgreSQL', () => {
     const changes = await source.driver.createSchemaBuilder().log();
     expect(changes.upQueries.map((query) => query.query)).toEqual([]);
   });
+  it('sorts product names across cursor pages with duplicate names and joined records', async () => {
+    const nameShopUuid = randomUUID();
+    await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'По имени')", [
+      nameShopUuid,
+    ]);
+    const products: { uuid: string; name: string }[] = [];
+    const offers: typeof products = [];
+    for (const name of ['Альфа', 'Яблоко', 'Альфа']) {
+      const catalogUuid = randomUUID();
+      const catalogVariantUuid = randomUUID();
+      const message = event(catalogUuid, 1, 'active', [
+        { uuid: catalogVariantUuid, name: 'Вариант', status: 'active' },
+      ]);
+      message.payload.name = name;
+      await snapshots.apply(message);
+      const created = await service.create({
+        ...input(),
+        productUuid: catalogUuid,
+        shopUuid: nameShopUuid,
+        offers: [
+          {
+            variantUuid: catalogVariantUuid,
+            showing: true,
+            records: [
+              { currentPrice: { value: '125.50', currencyCode: 'RUB' } },
+              { currentPrice: { value: '150.00', currencyCode: 'RUB' } },
+            ],
+          },
+        ],
+      });
+      products.push({ uuid: created.uuid, name });
+      offers.push(...created.offers.map(({ uuid }) => ({ uuid, name })));
+    }
+    for (const sortDirection of ['asc', 'desc'] as const) {
+      const query = { shopUuid: nameShopUuid, sortBy: 'name' as const, sortDirection, limit: 1 };
+      for (const [read, rows] of [
+        [(nextToken?: string) => service.getAll({ ...query, nextToken }), products],
+        [(nextToken?: string) => service.getOffers({ ...query, nextToken }), offers],
+      ] as const) {
+        const expected = [...rows]
+          .sort((left, right) => {
+            const nameOrder = left.name === right.name ? 0 : left.name === 'Альфа' ? -1 : 1;
+            const uuidOrder = left.uuid.localeCompare(right.uuid);
+            return sortDirection === 'asc' ? nameOrder || -uuidOrder : -nameOrder || uuidOrder;
+          })
+          .map(({ uuid }) => uuid);
+        const actual: string[] = [];
+        let nextToken: string | undefined;
+        do {
+          const page = await read(nextToken);
+          expect(page.items).toHaveLength(1);
+          actual.push(page.items[0].uuid);
+          nextToken = page.meta.nextToken ?? undefined;
+        } while (nextToken && actual.length <= rows.length);
+        expect(actual).toEqual(expected);
+        expect(nextToken).toBeUndefined();
+      }
+    }
+    const first = await service.getAll({ shopUuid: nameShopUuid, sortBy: 'name', sortDirection: 'asc', limit: 1 });
+    await expect(
+      service.getAll({
+        shopUuid: nameShopUuid,
+        sortBy: 'name',
+        sortDirection: 'desc',
+        nextToken: first.meta.nextToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.getAll({ shopUuid: nameShopUuid, sortBy: 'createdAt', nextToken: first.meta.nextToken! }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('sorts whole products by minimum/maximum current price before cursor pagination', async () => {
+    const priceShopUuid = randomUUID();
+    await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'По цене')", [
+      priceShopUuid,
+    ]);
+    const create = async (values: string[]) =>
+      service.create({
+        ...input(),
+        shopUuid: priceShopUuid,
+        offers: [
+          {
+            variantUuid,
+            showing: true,
+            records: values.map((value) => ({
+              currentPrice: { value, currencyCode: 'RUB' },
+            })),
+          },
+        ],
+      });
+    const wide = await create(['100.10', '1000.00']);
+    const middle = await create(['200.00', '300.00']);
+    const same = await create(['100.10', '1000.00']);
+    const free = await create(['0.00']);
+    const decimal = await create(['100.20']);
+    const noPrice = await create(['5.00']);
+    const archived = await create(['0.01']);
+    // A historical price must not replace the price currently shown in the row.
+    await source.query("UPDATE price_history SET created_at='2020-01-01' WHERE record_uuid=$1", [
+      middle.offers[0].records[0].uuid,
+    ]);
+    await source.query(
+      "INSERT INTO price_history(record_uuid,value,currency_code,created_at) VALUES ($1,1.00,'RUB','2019-01-01')",
+      [middle.offers[0].records[0].uuid],
+    );
+    await source.query('DELETE FROM price_history WHERE record_uuid=$1', [noPrice.offers[0].records[0].uuid]);
+    await source.query("UPDATE store_product SET status='archived' WHERE uuid=$1", [archived.uuid]);
+    const products = [wide, middle, same, free, decimal, noPrice];
+    const expected = (sortDirection: 'asc' | 'desc', offers: boolean) => {
+      const key = (product: StoreProductEntity) => (offers ? product.offers[0].uuid : product.uuid);
+      const tied = [wide, same].sort((left, right) => key(left).localeCompare(key(right)));
+      return sortDirection === 'asc'
+        ? [free.uuid, ...[...tied].reverse().map(({ uuid }) => uuid), decimal.uuid, middle.uuid, noPrice.uuid]
+        : [...tied.map(({ uuid }) => uuid), middle.uuid, decimal.uuid, free.uuid, noPrice.uuid];
+    };
+    for (const sortDirection of ['asc', 'desc'] as const) {
+      for (const offers of [false, true]) {
+        const read = (nextToken?: string) => {
+          const query = { shopUuid: priceShopUuid, sortBy: 'price' as const, sortDirection, limit: 1, nextToken };
+          return offers ? service.getOffers(query) : service.getAll(query);
+        };
+        const actual: string[] = [];
+        let nextToken: string | undefined;
+        do {
+          const page = await read(nextToken);
+          expect(page.items).toHaveLength(1);
+          const item = page.items[0];
+          actual.push('storeProductUuid' in item ? item.storeProductUuid : item.uuid);
+          nextToken = page.meta.nextToken ?? undefined;
+        } while (nextToken && actual.length <= products.length);
+        expect(actual).toEqual(expected(sortDirection, offers));
+        expect(nextToken).toBeUndefined();
+      }
+    }
+    const before = await service.getByUuid(wide.uuid);
+    const sorted = await service.getAll({ shopUuid: priceShopUuid, sortBy: 'price', sortDirection: 'desc' });
+    expect(sorted.items.find(({ uuid }) => uuid === wide.uuid)!.offers[0].records.map(({ uuid }) => uuid)).toEqual(
+      before.offers[0].records.map(({ uuid }) => uuid),
+    );
+    const first = await service.getAll({ shopUuid: priceShopUuid, sortBy: 'price', sortDirection: 'asc', limit: 1 });
+    await expect(
+      service.getAll({
+        shopUuid: priceShopUuid,
+        sortBy: 'price',
+        sortDirection: 'desc',
+        nextToken: first.meta.nextToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.getAll({ shopUuid: priceShopUuid, sortBy: 'name', nextToken: first.meta.nextToken! }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('uses only matched records and excludes archived offers from the price sort key', async () => {
+    const priceShopUuid = randomUUID();
+    await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Цены и фильтры')", [
+      priceShopUuid,
+    ]);
+    const first = await service.create({
+      ...input(),
+      shopUuid: priceShopUuid,
+      offers: [
+        {
+          variantUuid,
+          showing: true,
+          records: [
+            { article: 'PRICE-FIRST-LOW', currentPrice: { value: '1.00', currencyCode: 'RUB' } },
+            { article: 'PRICE-FIRST-HIGH', currentPrice: { value: '600.00', currencyCode: 'RUB' } },
+          ],
+        },
+        {
+          variantUuid: secondVariantUuid,
+          showing: true,
+          records: [{ article: 'PRICE-ARCHIVED', currentPrice: { value: '0.10', currencyCode: 'RUB' } }],
+        },
+      ],
+    });
+    const second = await service.create({
+      ...input(),
+      shopUuid: priceShopUuid,
+      offers: [
+        {
+          variantUuid,
+          showing: true,
+          records: [{ article: 'PRICE-SECOND', currentPrice: { value: '400.00', currencyCode: 'RUB' } }],
+        },
+      ],
+    });
+    await source.query("UPDATE store_offer SET status='archived' WHERE uuid=$1", [first.offers[1].uuid]);
+    await source.query('UPDATE record_inventory SET quantity=5 WHERE record_uuid=ANY($1::uuid[])', [
+      [first.offers[0].records[1].uuid, second.offers[0].records[0].uuid],
+    ]);
+    const categoryUuid = randomUUID();
+    const childCategoryUuid = randomUUID();
+    await source.query("INSERT INTO category(uuid,shop_uuid,name) VALUES ($1,$2,'Категория')", [
+      categoryUuid,
+      priceShopUuid,
+    ]);
+    await source.query("INSERT INTO category(uuid,shop_uuid,parent_uuid,name) VALUES ($1,$2,$3,'Дочерняя')", [
+      childCategoryUuid,
+      priceShopUuid,
+      categoryUuid,
+    ]);
+    for (const product of [first, second]) {
+      await source.query(
+        'INSERT INTO store_product_category(store_product_uuid,category_uuid,shop_uuid) VALUES ($1,$2,$3)',
+        [product.uuid, childCategoryUuid, priceShopUuid],
+      );
+    }
+    for (const sortDirection of ['asc', 'desc'] as const) {
+      const query = {
+        shopUuid: priceShopUuid,
+        categoryUuid,
+        availableMin: 1,
+        search: 'майка',
+        sortBy: 'price' as const,
+        sortDirection,
+      };
+      const result = await service.getAll(query);
+      const page = await service.getAll({ ...query, limit: 1 });
+      const next = await service.getAll({ ...query, limit: 1, nextToken: page.meta.nextToken! });
+      expect([...page.items, ...next.items].map(({ uuid }) => uuid)).toEqual(result.items.map(({ uuid }) => uuid));
+      expect(next.meta.nextToken).toBeNull();
+      expect(result.items.map(({ uuid }) => uuid)).toEqual(
+        sortDirection === 'asc' ? [second.uuid, first.uuid] : [first.uuid, second.uuid],
+      );
+      expect(
+        result.items.find(({ uuid }) => uuid === first.uuid)!.offers[0].records.map(({ article }) => article),
+      ).toEqual(['PRICE-FIRST-HIGH']);
+    }
+    const withoutInventoryFilter = await service.getAll({
+      shopUuid: priceShopUuid,
+      sortBy: 'price',
+      sortDirection: 'asc',
+    });
+    expect(withoutInventoryFilter.items.map(({ uuid }) => uuid)).toEqual([first.uuid, second.uuid]);
+  });
+
+  it('sorts products and offers by either date across cursor pages with equal timestamps', async () => {
+    const sortingShopUuid = randomUUID();
+    await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Сортировка')", [
+      sortingShopUuid,
+    ]);
+    const dates = [
+      { createdAt: '2020-01-01 10:00:00.000001', updatedAt: '2020-01-03 10:00:00.000001' },
+      { createdAt: '2020-01-01 10:00:00.000001', updatedAt: '2020-01-04 10:00:00.000001' },
+      { createdAt: '2020-01-02 10:00:00.000001', updatedAt: '2020-01-04 10:00:00.000001' },
+    ];
+    const products: { uuid: string; createdAt: string; updatedAt: string }[] = [];
+    const offers: typeof products = [];
+    for (const date of dates) {
+      const created = await service.create({
+        ...input(),
+        shopUuid: sortingShopUuid,
+        offers: [variantUuid, secondVariantUuid].map((variantUuid) => ({
+          variantUuid,
+          showing: true,
+          records: [
+            { currentPrice: { value: '125.50', currencyCode: 'RUB' } },
+            { currentPrice: { value: '150.00', currencyCode: 'RUB' } },
+          ],
+        })),
+      });
+      await source.query('UPDATE store_product SET created_at=$2, updated_at=$3 WHERE uuid=$1', [
+        created.uuid,
+        date.createdAt,
+        date.updatedAt,
+      ]);
+      await source.query('UPDATE store_offer SET created_at=$2, updated_at=$3 WHERE store_product_uuid=$1', [
+        created.uuid,
+        date.createdAt,
+        date.updatedAt,
+      ]);
+      products.push({ uuid: created.uuid, ...date });
+      offers.push(...created.offers.map((offer) => ({ uuid: offer.uuid, ...date })));
+      for (const offer of created.offers) {
+        for (const record of offer.records) {
+          await source.query('UPDATE record_inventory SET quantity=5 WHERE record_uuid=$1', [record.uuid]);
+        }
+      }
+    }
+
+    const filters = { shopUuid: sortingShopUuid, search: 'майками', availableMin: 1, limit: 1 };
+    for (const sortBy of ['createdAt', 'updatedAt'] as const) {
+      for (const sortDirection of ['asc', 'desc'] as const) {
+        const query = { ...filters, sortBy, sortDirection };
+        for (const [read, rows] of [
+          [(nextToken?: string) => service.getAll({ ...query, nextToken }), products],
+          [(nextToken?: string) => service.getOffers({ ...query, nextToken }), offers],
+        ] as const) {
+          const expected = [...rows]
+            .sort((left, right) => {
+              const dateOrder = left[sortBy].localeCompare(right[sortBy]);
+              const uuidOrder = left.uuid.localeCompare(right.uuid);
+              return sortDirection === 'asc' ? dateOrder || -uuidOrder : -dateOrder || uuidOrder;
+            })
+            .map((row) => row.uuid);
+          const actual: string[] = [];
+          let nextToken: string | undefined;
+          do {
+            const page = await read(nextToken);
+            expect(page.items).toHaveLength(1);
+            actual.push(page.items[0].uuid);
+            nextToken = page.meta.nextToken ?? undefined;
+          } while (nextToken && actual.length <= rows.length);
+
+          expect(actual).toEqual(expected);
+          expect(nextToken).toBeUndefined();
+        }
+      }
+    }
+
+    const first = await service.getAll({ ...filters, sortBy: 'createdAt', sortDirection: 'desc' });
+    const nextToken = first.meta.nextToken!;
+    await expect(service.getAll({ ...filters, sortBy: 'updatedAt', nextToken })).rejects.toMatchObject({ status: 400 });
+    await expect(
+      service.getAll({ ...filters, sortBy: 'createdAt', sortDirection: 'asc', nextToken }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect((await service.getAll(filters)).items.map((row) => row.uuid)).toEqual(first.items.map((row) => row.uuid));
+  });
   it('creates one priced record and no parent articles', async () => {
     product = await service.create(input());
     expect(product).not.toHaveProperty('article');

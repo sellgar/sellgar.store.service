@@ -45,6 +45,10 @@ describe('Store flat query validation', () => {
     { variantShowing: null },
     { productStatus: 'draft' },
     { variantStatus: 'deleted' },
+    { sortBy: 'article' },
+    { sortBy: null },
+    { sortDirection: 'DESC' },
+    { sortDirection: null },
   ])('rejects malformed or contradictory filters: %j', async (query) => {
     await expect(factory.create(GetAllStoreProductsCommand, query)).rejects.toThrow();
   });
@@ -59,6 +63,17 @@ describe('Store flat query validation', () => {
   it('accepts one or several exact brand codes', async () => {
     for (const brandCode of ['apple', ['apple', 'samsung'], []]) {
       await expect(factory.create(GetAllStoreProductsCommand, { brandCode })).resolves.toMatchObject({ brandCode });
+    }
+  });
+
+  it('accepts name, price, creation and update sorting in both directions', async () => {
+    for (const sortBy of ['name', 'price', 'createdAt', 'updatedAt']) {
+      for (const sortDirection of ['asc', 'desc']) {
+        await expect(factory.create(GetAllStoreProductsCommand, { sortBy, sortDirection })).resolves.toMatchObject({
+          sortBy,
+          sortDirection,
+        });
+      }
     }
   });
 });

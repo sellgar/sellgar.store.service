@@ -90,6 +90,12 @@
 
 ## Проверка
 
+Изолированный стенд сравнения `tsvector` в строке и отдельной таблице находится
+в `code/benchmarks/search/README.md`. Только синтетические схемы
+`store_search_bench_inline`, `store_search_bench_separate` и
+`store_search_bench_document`, без миграции public.
+Стенд проверяет сортировки и SQL keyset, не заменяет проверки реального Store API.
+
 ```bash
 yarn --version
 yarn build
@@ -184,3 +190,13 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
   inventory_movement receipt с sourceType=order; refund не вызывает restock.
 - `restockedQuantity` возвращается отдельно для каждой строки резерва. История receipt
   защищена от удаления обратной миграцией. Повтор команды не повторяет движение.
+
+- Списки Store Product/Offer поддерживают sortBy=name|price|createdAt|updatedAt и
+  sortDirection=asc|desc. name — имя product_snapshot через существующий join,
+  даты — поля корня списка. После имени/даты используется уникальный UUID;
+  смена сортировки требует первой страницы без прежнего nextToken.
+
+- Сортировка price агрегирует текущие цены только прошедших SQL-фильтры записей:
+  MIN для asc, MAX для desc; без цены — в конце, 0 — обычная цена. Агрегат
+  соединяется с тем же отфильтрованным запросом до keyset-пагинации; внутри
+  product/offer порядок records не меняется. Система предполагает одну валюту.

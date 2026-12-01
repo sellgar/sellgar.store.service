@@ -16,6 +16,7 @@ import { StoreOfferStatus } from '../enum/store-offer-status.enum';
 import { StoreProductEntity, StorefrontOfferEntity, StorefrontOfferDetailEntity } from '../entity';
 import { GetAllStoreProductsCommand } from '../service/command/get-all-store-products.command';
 import { StoreProductCategoryRepository } from './store-product-category.repository';
+import { applyStoreProductPriceSort } from './store-product-price-sort';
 import { CatalogArchiveImpactEntity } from '../entity/catalog-archive-impact.entity';
 
 @Injectable()
@@ -121,13 +122,20 @@ export class StoreProductQueryRepository {
     alias: 'storeProduct' | 'offer',
     scope = 'store.' + alias + '.list',
   ) {
-    const { limit, nextToken, offset, ...filters } = query;
+    const { limit, nextToken, offset, sortBy = 'createdAt', sortDirection = 'desc', ...filters } = query;
     const codes = (value: string | string[] | undefined) =>
       value === undefined ? undefined : [...new Set(Array.isArray(value) ? value : [value])].sort();
-    const order: CursorOrder[] = [
-      { expression: alias + '.createdAt', direction: 'DESC', type: 'timestamp' },
-      { expression: alias + '.uuid', direction: 'ASC', type: 'uuid' },
-    ];
+    const order: CursorOrder[] =
+      sortBy === 'price'
+        ? applyStoreProductPriceSort(builder, alias, sortDirection)
+        : [
+            {
+              expression: sortBy === 'name' ? 'productSnapshot.name' : alias + '.' + sortBy,
+              direction: sortDirection === 'asc' ? 'ASC' : 'DESC',
+              type: sortBy === 'name' ? 'text' : 'timestamp',
+            },
+            { expression: alias + '.uuid', direction: sortDirection === 'asc' ? 'DESC' : 'ASC', type: 'uuid' },
+          ];
     return this.pagination.read(
       builder,
       { limit, nextToken, offset },

@@ -23,6 +23,8 @@ import { ShopSnapshotModel } from './shop-snapshot.model';
 @Unique('store_product_uuid_shop_uq', ['uuid', 'shopUuid'])
 @Index('store_product_cursor_idx', { synchronize: false })
 @Index('store_product_shop_cursor_idx', { synchronize: false })
+@Index('store_product_updated_cursor_idx', { synchronize: false })
+@Index('store_product_shop_updated_cursor_idx', { synchronize: false })
 export class StoreProductModel {
   @OneToMany(() => StoreProductCategoryModel, (link) => link.storeProduct)
   categoryLinks: StoreProductCategoryModel[];
