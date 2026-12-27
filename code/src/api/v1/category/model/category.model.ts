@@ -19,6 +19,9 @@ import { ShopSnapshotModel } from '../../store-product/model/shop-snapshot.model
 @Index('category_tree_idx', ['shopUuid', 'parentUuid', 'sortOrder', 'uuid'])
 @Index('category_root_name_uq', { synchronize: false })
 @Index('category_sibling_name_uq', { synchronize: false })
+@Index('category_root_code_uq', { synchronize: false })
+@Index('category_sibling_code_uq', { synchronize: false })
+@Check('category_code_ck', "code ~ '^[a-z0-9]+(-[a-z0-9]+)*$'")
 @Check('category_name_ck', 'length(btrim(name)) > 0 AND name = btrim(name)')
 @Check('category_version_ck', 'version >= 1')
 @Check('category_sort_order_ck', 'sort_order >= 0')
@@ -47,6 +50,9 @@ export class CategoryModel {
     { name: 'shop_uuid', referencedColumnName: 'shopUuid', foreignKeyConstraintName: 'category_parent_shop_fk' },
   ])
   parent: CategoryModel | null;
+
+  @Column({ type: 'varchar', length: 256, default: () => 'gen_random_uuid()' })
+  code: string;
 
   @Column({ type: 'varchar', length: 512 })
   name: string;

@@ -10,14 +10,14 @@ export class StoreProductCategoryRepository {
     return manager.query(
       `WITH RECURSIVE paths AS (
         SELECT link.category_uuid, category.uuid, category.parent_uuid, category.shop_uuid,
-          jsonb_build_array(jsonb_build_object('uuid', category.uuid, 'name', category.name)) AS items,
+          jsonb_build_array(jsonb_build_object('uuid', category.uuid, 'code', category.code, 'name', category.name)) AS items,
           ARRAY[category.uuid] AS visited
         FROM store_product_category link
         JOIN category ON category.uuid = link.category_uuid AND category.shop_uuid = link.shop_uuid
         WHERE link.store_product_uuid = $1
         UNION ALL
         SELECT paths.category_uuid, parent.uuid, parent.parent_uuid, parent.shop_uuid,
-          jsonb_build_array(jsonb_build_object('uuid', parent.uuid, 'name', parent.name)) || paths.items,
+          jsonb_build_array(jsonb_build_object('uuid', parent.uuid, 'code', parent.code, 'name', parent.name)) || paths.items,
           paths.visited || parent.uuid
         FROM paths
         JOIN category parent ON parent.uuid = paths.parent_uuid AND parent.shop_uuid = paths.shop_uuid

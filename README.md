@@ -215,7 +215,7 @@ yarn test:integration
 Store владеет категориями. `store.category.getTree` принимает `{ shopUuid }` и
 возвращает `{ shopUuid, nodes }`. Дерево полное, без пагинации; корни находятся в
 `nodes`, непосредственные потомки — в `children`, у листьев `children: []`.
-Узел: uuid, version, shopUuid, parentUuid (null у корня), name, description
+Узел: uuid, version, shopUuid, parentUuid (null у корня), code, name, description
 (string|null), sortOrder, createdAt/updatedAt (ISO), children. Порядок соседей:
 `sortOrder`, затем UUID. Одинаковые названия в разных ветках допустимы.
 
@@ -228,8 +228,25 @@ Store владеет категориями. `store.category.getTree` прини
 Команды карточки:
 
 - `store.category.getByUuid`: `{ uuid }` → отдельная Category без children.
-- `store.category.create`: `{ commandId, shopUuid, parentUuid, name, description }`.
-- `store.category.update`: `{ commandId, uuid, expectedVersion, parentUuid, name, description }`.
+- `store.category.create`: `{ commandId, shopUuid, parentUuid, name, description, code? }`.
+- `store.category.update`: `{ commandId, uuid, expectedVersion, parentUuid, name, description, code? }`.
+
+`code` — сохраняемый сегмент адреса категории (varchar(256)): строчные латинские
+буквы, цифры и одиночные дефисы между ними (`^[a-z0-9]+(-[a-z0-9]+)*$`). Входной
+код обрезается по краям; null и пустая строка запрещены. Уникален среди соседей
+одного магазина; явный дубль при создании или переносе даёт 409. UUID остаётся
+идентификатором связей и команд, полный URL в Store не хранится.
+
+На create без code сервис транслитерирует имя; при совпадении добавляет UUID.
+На update без code сохраняется прежний код, включая переименование/перенос.
+`CategoryCode1798400000000` заполняет старые строки тем же правилом, сохраняя
+UUID, версии, даты и связи. SQL default UUID поддерживает вставки старого pod
+между миграцией и rollout. Обратная миграция с категориями запрещена, чтобы не
+потерять опубликованные коды. Сначала деплоится Store, затем шлюзы.
+
+Дерево, карточка, новые события и пути категорий содержат code. Повтор старой
+идемпотентной команды сохраняет исторические поля результата и добавляет code
+текущей категории; сохранённый request hash/result и история outbox не переписываются.
 
 ParentUuid и description обязательны, допускают null. Название обрезается по краям,
 должно содержать 1–512 символов. ShopUuid неизменяем. Создание и смена родителя
@@ -268,7 +285,7 @@ Seed требует существующий shop snapshot, добавляет �
 
 ### Категории в карточке витрины
 
-`store.offer.getByUuid` возвращает `categories: { categoryUuid, items: { uuid, name }[] }[]`
+`store.offer.getByUuid` возвращает `categories: { categoryUuid, items: { uuid, code, name }[] }[]`
 рядом с `offer` и `siblingOffers`. Каждая назначенная конечная категория содержит полный
 путь от корня до листа. Имена и родители берутся из текущего дерева Store при чтении;
 без привязок возвращается `[]`. Привязки принадлежат Store Product и общие для его вариантов.

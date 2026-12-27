@@ -244,4 +244,77 @@ describe('Category trees in PostgreSQL', () => {
     expect(outcomes.filter((outcome) => outcome.status === 'rejected')).toHaveLength(1);
     await expect(service.getTree(shopUuid)).resolves.toHaveProperty('nodes');
   });
+  it('generates stable codes, keeps them across renames and rejects duplicate sibling codes', async () => {
+    const first = await create('Маршрут');
+    const second = await create('Маршрут!');
+    expect(first.code).toBe('marshrut');
+    expect(second.code).toBe(`marshrut-${second.uuid}`);
+    const renamed = await service.update({
+      commandId: randomUUID(),
+      uuid: first.uuid,
+      expectedVersion: 1,
+      parentUuid: null,
+      name: 'Новое имя маршрута',
+      description: null,
+    });
+    expect(renamed.code).toBe('marshrut');
+    await expect(
+      service.create({
+        commandId: randomUUID(),
+        shopUuid,
+        parentUuid: null,
+        code: first.code,
+        name: 'Другая категория с кодом',
+        description: null,
+      }),
+    ).rejects.toThrow('таким кодом');
+    await expect(
+      service.create({
+        commandId: randomUUID(),
+        shopUuid: otherShopUuid,
+        parentUuid: null,
+        code: first.code,
+        name: 'Код другого магазина',
+        description: null,
+      }),
+    ).resolves.toMatchObject({ code: first.code });
+    await expect(
+      service.create({
+        commandId: randomUUID(),
+        shopUuid,
+        parentUuid: rootUuid,
+        code: first.code,
+        name: 'Код другой ветки',
+        description: null,
+      }),
+    ).resolves.toMatchObject({ code: first.code });
+    expect((await service.getByUuid(first.uuid)).code).toBe(first.code);
+  });
+
+  it('preserves historical command results created without code after a service upgrade', async () => {
+    const input = {
+      commandId: randomUUID(),
+      shopUuid,
+      parentUuid: null,
+      name: 'Повтор старой команды',
+      description: null,
+    };
+    const created = await service.create(input);
+    await source.query("UPDATE command_request SET result = result - 'code' WHERE command_id = $1", [input.commandId]);
+    await service.update({
+      commandId: randomUUID(),
+      uuid: created.uuid,
+      expectedVersion: 1,
+      parentUuid: null,
+      name: 'Переименованная категория',
+      description: null,
+    });
+    await expect(service.create(input)).resolves.toMatchObject({
+      uuid: created.uuid,
+      version: 1,
+      name: input.name,
+      code: created.code,
+    });
+    expect((await service.getByUuid(created.uuid)).version).toBe(2);
+  });
 });

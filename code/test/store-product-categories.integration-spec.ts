@@ -123,14 +123,13 @@ describe('Store product category assignments in PostgreSQL', () => {
       otherShopUuid,
     ]);
     await source.query(
-      "INSERT INTO category(uuid,shop_uuid,name) VALUES ($1,$2,'Посуда'),($3,$2,'Текстиль'),($4,$5,'Чужая')",
+      "INSERT INTO category(uuid,shop_uuid,name,code) VALUES ($1,$2,'Посуда','posuda'),($3,$2,'Текстиль','tekstil'),($4,$5,'Чужая','chuzhaya')",
       [parentUuid, shopUuid, secondLeafUuid, foreignUuid, otherShopUuid],
     );
-    await source.query("INSERT INTO category(uuid,shop_uuid,parent_uuid,name) VALUES ($1,$2,$3,'Кружки')", [
-      leafUuid,
-      shopUuid,
-      parentUuid,
-    ]);
+    await source.query(
+      "INSERT INTO category(uuid,shop_uuid,parent_uuid,name,code) VALUES ($1,$2,$3,'Кружки','kruzhki')",
+      [leafUuid, shopUuid, parentUuid],
+    );
   });
   afterAll(async () => {
     if (source?.isInitialized) {
@@ -152,11 +151,11 @@ describe('Store product category assignments in PostgreSQL', () => {
         {
           categoryUuid: leafUuid,
           items: [
-            { uuid: parentUuid, name: 'Посуда' },
-            { uuid: leafUuid, name: 'Кружки' },
+            { uuid: parentUuid, code: 'posuda', name: 'Посуда' },
+            { uuid: leafUuid, code: 'kruzhki', name: 'Кружки' },
           ],
         },
-        { categoryUuid: secondLeafUuid, items: [{ uuid: secondLeafUuid, name: 'Текстиль' }] },
+        { categoryUuid: secondLeafUuid, items: [{ uuid: secondLeafUuid, code: 'tekstil', name: 'Текстиль' }] },
       ].sort((a, b) => a.categoryUuid.localeCompare(b.categoryUuid)),
     );
     const expected = [leafUuid, secondLeafUuid].sort();
@@ -189,9 +188,9 @@ describe('Store product category assignments in PostgreSQL', () => {
     });
     const details = await service.getOffer(product.offers[0].uuid);
     expect(details.categories.find((path) => path.categoryUuid === leafUuid)?.items).toEqual([
-      { uuid: root.uuid, name: 'Дом' },
-      { uuid: parentUuid, name: 'Кухня' },
-      { uuid: leafUuid, name: 'Кружки' },
+      { uuid: root.uuid, code: 'dom', name: 'Дом' },
+      { uuid: parentUuid, code: 'posuda', name: 'Кухня' },
+      { uuid: leafUuid, code: 'kruzhki', name: 'Кружки' },
     ]);
     expect((await service.getByUuid(product.uuid)).categoryUuids).toEqual([leafUuid, secondLeafUuid].sort());
   });

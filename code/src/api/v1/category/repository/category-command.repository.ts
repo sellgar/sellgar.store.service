@@ -1,3 +1,4 @@
+import { createCategoryCode } from '../service/category-code';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { randomUUID } from 'node:crypto';
@@ -24,9 +25,12 @@ export class CategoryCommandRepository {
       await this.validateParent(manager, command.shopUuid, command.parentUuid);
       const uuid = randomUUID();
       const sortOrder = await this.nextOrder(manager, command.shopUuid, command.parentUuid);
+      const code =
+        command.code ?? (await this.availableCode(manager, command.shopUuid, command.parentUuid, command.name, uuid));
       await this.write(() =>
         manager.insert(CategoryModel, {
           uuid,
+          code,
           shopUuid: command.shopUuid,
           parentUuid: command.parentUuid,
           name: command.name,
@@ -60,6 +64,7 @@ export class CategoryCommandRepository {
           CategoryModel,
           { uuid: current.uuid, version: command.expectedVersion },
           {
+            code: command.code ?? current.code,
             parentUuid: command.parentUuid,
             name: command.name,
             description: command.description,
@@ -70,6 +75,27 @@ export class CategoryCommandRepository {
       );
       return this.complete(manager, current.uuid, 'store.category.updated');
     });
+  }
+
+  private async availableCode(
+    manager: EntityManager,
+    shopUuid: string,
+    parentUuid: string | null,
+    name: string,
+    uuid: string,
+  ): Promise<string> {
+    const base = createCategoryCode(name);
+    let code = base;
+    let suffix = 0;
+    while (true) {
+      const existing = await manager.query(
+        'SELECT 1 FROM category WHERE shop_uuid = $1 AND parent_uuid IS NOT DISTINCT FROM $2::uuid AND code = $3 LIMIT 1',
+        [shopUuid, parentUuid, code],
+      );
+      if (existing.length === 0) return code;
+      code = suffix === 0 ? `${base.slice(0, 219).replace(/-+$/, '')}-${uuid}` : `category-${uuid}-${suffix}`;
+      suffix++;
+    }
   }
 
   private async lockShop(manager: EntityManager, shopUuid: string): Promise<void> {
@@ -139,6 +165,12 @@ export class CategoryCommandRepository {
           ['category_root_name_uq', 'category_sibling_name_uq'].includes(detail.constraint ?? '')
         ) {
           throw new ConflictException('Категория с таким названием уже существует у выбранного родителя.');
+        }
+        if (
+          detail.code === '23505' &&
+          ['category_root_code_uq', 'category_sibling_code_uq'].includes(detail.constraint ?? '')
+        ) {
+          throw new ConflictException('Категория с таким кодом уже существует у выбранного родителя.');
         }
         if (detail.code === '23503' || detail.code === '23514')
           throw new BadRequestException('Недопустимые данные категории.');

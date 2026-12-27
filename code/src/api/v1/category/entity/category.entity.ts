@@ -1,10 +1,17 @@
 import { Expose } from 'class-transformer';
-import { IsDateString, IsInt, IsString, IsUUID, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { IsDateString, IsInt, IsString, IsUUID, Matches, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 
 export class CategoryEntity {
   @Expose()
   @IsUUID()
   uuid: string;
+
+  @Expose()
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsString()
+  @MaxLength(256)
+  @Matches(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+  code: string;
 
   @Expose()
   @IsInt()

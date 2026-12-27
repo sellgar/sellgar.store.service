@@ -8,6 +8,7 @@ import { validateOrReject } from 'class-validator';
 import { CategoryRepository } from '../repository/category.repository';
 import { CategoryTreeEntity } from '../entity/category-tree.entity';
 import { CategoryTreeMapper } from './mapper/category-tree.mapper';
+import { CategoryEntity } from '../entity/category.entity';
 
 @Injectable()
 export class CategoryService {
@@ -24,16 +25,25 @@ export class CategoryService {
   }
 
   async create(input: CreateCategoryCommand) {
-    return this.writes.create(await this.commands.create(CreateCategoryCommand, input));
+    return this.withCode(await this.writes.create(await this.commands.create(CreateCategoryCommand, input)));
   }
 
   async update(input: UpdateCategoryCommand) {
-    return this.writes.update(await this.commands.create(UpdateCategoryCommand, input));
+    return this.withCode(await this.writes.update(await this.commands.create(UpdateCategoryCommand, input)));
   }
 
   async getTree(shopUuid: string): Promise<CategoryTreeEntity> {
     const tree = CategoryTreeMapper.map(shopUuid, await this.repository.getAll(shopUuid));
     await validateOrReject(tree);
     return tree;
+  }
+
+  private async withCode(category: CategoryEntity): Promise<CategoryEntity> {
+    // Cached results of commands completed by the old application have no code.
+    // Keep their historical version and fields, adding only the new identifier.
+    if (category.code === undefined) {
+      category.code = (await this.repository.getByUuid(category.uuid)).code;
+    }
+    return category;
   }
 }

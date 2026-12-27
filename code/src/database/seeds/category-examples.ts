@@ -1,3 +1,4 @@
+import { createCategoryCode } from '../../api/v1/category/service/category-code';
 import { randomUUID } from 'node:crypto';
 import { CategoryNodeEntity } from '../../api/v1/category/entity/category-node.entity';
 import { CategoryTreeEntity } from '../../api/v1/category/entity/category-tree.entity';
@@ -108,6 +109,7 @@ export const createCategoryTreeExample = (shopUuid: string): CategoryTreeEntity 
         shopUuid: shopUuid,
         parentUuid,
         name: example.name,
+        code: createCategoryCode(example.name),
         description: example.description ?? null,
         sortOrder,
         createdAt: EXAMPLE_CREATED_AT,
