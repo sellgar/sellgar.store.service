@@ -1,3 +1,4 @@
+import { CategoryImageModel } from '../api/v1/category/model/category-image.model';
 import { StoreProductCategoryModel } from '../api/v1/store-product/model/store-product-category.model';
 import { join } from 'node:path';
 import { DataSourceOptions } from 'typeorm';
@@ -35,6 +36,7 @@ export class StoreDatabaseOptions {
       extra: { options: `-c search_path=${schema},public` },
       entities: [
         CategoryModel,
+        CategoryImageModel,
         StoreOfferModel,
         ProductSnapshotModel,
         RecordClarificationModel,

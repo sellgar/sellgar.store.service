@@ -1,7 +1,28 @@
-import { Expose, Transform } from 'class-transformer';
-import { IsString, IsUUID, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { Expose, Transform, Type } from 'class-transformer';
+import { CategoryImageCommand } from './category-image.command';
+import {
+  IsArray,
+  ArrayUnique,
+  ValidateNested,
+  IsString,
+  IsUUID,
+  Matches,
+  MaxLength,
+  MinLength,
+  ValidateIf,
+} from 'class-validator';
 
 export class CategoryFieldsCommand {
+  @Expose()
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayUnique((image: CategoryImageCommand | null) =>
+    typeof image?.imageUuid === 'string' ? image.imageUuid.toLowerCase() : image?.imageUuid,
+  )
+  @ValidateNested({ each: true })
+  @Type(() => CategoryImageCommand)
+  images?: CategoryImageCommand[];
+
   @Expose()
   @ValidateIf((_object, value) => value !== undefined)
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))

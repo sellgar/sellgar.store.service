@@ -1,3 +1,5 @@
+import { CategoryImageRepository } from './category-image.repository';
+import { CategoryImageModel } from '../model/category-image.model';
 import { createCategoryCode } from '../service/category-code';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
@@ -17,6 +19,7 @@ export class CategoryCommandRepository {
   constructor(
     private readonly commands: CommandRequestRepository,
     private readonly events: StoreEventRepository,
+    private readonly images: CategoryImageRepository,
   ) {}
 
   create(command: CreateCategoryCommand): Promise<CategoryEntity> {
@@ -38,6 +41,7 @@ export class CategoryCommandRepository {
           sortOrder,
         }),
       );
+      if (command.images !== undefined) await this.images.replace(manager, uuid, 1, command.images);
       return this.complete(manager, uuid, 'store.category.created');
     });
   }
@@ -73,6 +77,8 @@ export class CategoryCommandRepository {
           },
         ),
       );
+      if (command.images !== undefined)
+        await this.images.replace(manager, current.uuid, current.version + 1, command.images);
       return this.complete(manager, current.uuid, 'store.category.updated');
     });
   }
@@ -145,6 +151,10 @@ export class CategoryCommandRepository {
 
   private async complete(manager: EntityManager, uuid: string, eventType: string): Promise<CategoryEntity> {
     const category = await manager.findOneByOrFail(CategoryModel, { uuid });
+    category.images = await manager.find(CategoryImageModel, {
+      where: { categoryUuid: uuid },
+      order: { sortOrder: 'ASC', imageUuid: 'ASC' },
+    });
     const entity = plainToInstance(
       CategoryEntity,
       { ...category, createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() },

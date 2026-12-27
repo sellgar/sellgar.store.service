@@ -12,6 +12,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
+import type { CategoryImageModel } from './category-image.model';
 import { ShopSnapshotModel } from '../../store-product/model/shop-snapshot.model';
 
 @Entity('category')
@@ -27,6 +28,8 @@ import { ShopSnapshotModel } from '../../store-product/model/shop-snapshot.model
 @Check('category_sort_order_ck', 'sort_order >= 0')
 @Check('category_parent_ck', 'parent_uuid IS NULL OR parent_uuid <> uuid')
 export class CategoryModel {
+  images?: CategoryImageModel[];
+
   @Generated('uuid')
   @PrimaryColumn('uuid', { default: () => 'gen_random_uuid()' })
   uuid: string;

@@ -116,7 +116,7 @@ describe('Store product category assignments in PostgreSQL', () => {
     await snapshots.apply(event(productUuid, 1));
     categories = new CategoryService(
       new CategoryRepository(source),
-      new CategoryCommandRepository(commands, events),
+      new CategoryCommandRepository(commands, events, {} as never),
       new CommandFactory(),
     );
     await source.query("INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Другой')", [

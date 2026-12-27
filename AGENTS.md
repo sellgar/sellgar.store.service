@@ -211,3 +211,23 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
   MIN для asc, MAX для desc; без цены — в конце, 0 — обычная цена. Агрегат
   соединяется с тем же отфильтрованным запросом до keyset-пагинации; внутри
   product/offer порядок records не меняется. Система предполагает одну валюту.
+
+## Изображения категорий
+
+- category_image хранит imageUuid, порядок и минимальные производные fileName/sourceVersion;
+  bytes и lifecycle остаются в Media/File. Формат images[] как у бренда: отсутствие
+  поля в update сохраняет фото, [] очищает, переданный список заменяет его атомарно
+  с версией категории и category event. Старая БД обновляется явной миграцией.
+- При назначении новой ссылки метаданные читаются существующим
+  catalog.v2.image.getByUuid через PRODUCT_COMMAND_SERVICE; новый env/queue не нужен.
+  file.updated.v1 обновляет только более новые ready-метаданные назначенных файлов.
+- Очистка отсоединённых изображений: store.category.images.removed, schemaVersion=1,
+  producer=store_srv, payload.imageUuids. Outbox aggregateType=category_images
+  отделён от category, поскольку на одну версию категории сохраняется и обычное
+  событие, и cleanup; уникальность outbox aggregate/version не ослабляется.
+- File удаляет старые объекты после commit. Исторические команды/события без images
+  читаются с пустым массивом. Выбор конечных категорий Store Product не меняется.
+
+- Новое изображение ожидает file-outbox → Product projection: только 404 повторяется
+  с задержками 100/200/400/800/1000 мс, RPC ограничен 2 сек. Остальные ошибки не
+  повторяются. Сохранённая ссылка использует уже известные метаданные Store.

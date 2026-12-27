@@ -114,6 +114,7 @@ export const createCategoryTreeExample = (shopUuid: string): CategoryTreeEntity 
         sortOrder,
         createdAt: EXAMPLE_CREATED_AT,
         updatedAt: EXAMPLE_CREATED_AT,
+        images: [],
         children: buildNodes(example.children ?? [], uuid),
       };
     });

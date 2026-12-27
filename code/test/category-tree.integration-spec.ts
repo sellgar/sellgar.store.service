@@ -1,3 +1,7 @@
+import { CategoryImageRepository } from '../src/api/v1/category/repository/category-image.repository';
+import { CategoryImageEventController } from '../src/api/v1/category/controller/category-image-event.controller';
+import { RmqContext } from '@nestjs/microservices';
+import { of, throwError } from 'rxjs';
 import { OutboxWriter } from '@sellgar/outbox';
 import { STORE_OUTBOX_OPTIONS } from '../src/integration/outbox/store-outbox.options';
 import { CategoryCommandRepository } from '../src/api/v1/category/repository/category-command.repository';
@@ -26,6 +30,7 @@ describe('Category trees in PostgreSQL', () => {
   const leafUuid = randomUUID();
   let source: DataSource;
   let service: CategoryService;
+  const imageSnapshots = new Map<string, { uuid: string; fileName: string; version: number }>();
 
   beforeAll(async () => {
     const control = await new DataSource({
@@ -44,6 +49,15 @@ describe('Category trees in PostgreSQL', () => {
       new CategoryCommandRepository(
         new CommandRequestRepository(source),
         new StoreEventRepository(new OutboxWriter(STORE_OUTBOX_OPTIONS)),
+        new CategoryImageRepository(
+          {
+            send: (_command: unknown, query: { uuid: string }) => {
+              const image = imageSnapshots.get(query.uuid);
+              return image ? of(image) : throwError(() => new Error('Unknown image'));
+            },
+          } as never,
+          new OutboxWriter(STORE_OUTBOX_OPTIONS),
+        ),
       ),
       new CommandFactory(),
     );
@@ -316,5 +330,116 @@ describe('Category trees in PostgreSQL', () => {
       code: created.code,
     });
     expect((await service.getByUuid(created.uuid)).version).toBe(2);
+  });
+  it('creates, preserves, replaces and removes images atomically, with replay-safe cleanup', async () => {
+    const first = { uuid: randomUUID(), fileName: 'first.webp', version: 1 };
+    const second = { uuid: randomUUID(), fileName: 'second.webp', version: 1 };
+    imageSnapshots.set(first.uuid, first);
+    imageSnapshots.set(second.uuid, second);
+    const category = await service.create({
+      commandId: randomUUID(),
+      shopUuid,
+      parentUuid: null,
+      name: 'Категория с фото',
+      description: null,
+      images: [{ imageUuid: first.uuid }],
+    });
+    expect(category.images).toEqual([{ imageUuid: first.uuid, fileName: first.fileName, sortOrder: 0 }]);
+    const preserved = await service.update({
+      commandId: randomUUID(),
+      uuid: category.uuid,
+      expectedVersion: 1,
+      name: category.name,
+      description: null,
+      parentUuid: null,
+    });
+    expect(preserved.images).toEqual(category.images);
+    const update = {
+      commandId: randomUUID(),
+      uuid: category.uuid,
+      expectedVersion: 2,
+      name: category.name,
+      description: null,
+      parentUuid: null,
+      images: [{ imageUuid: second.uuid }],
+    };
+    const replaced = await service.update(update);
+    expect(replaced.images[0].imageUuid).toBe(second.uuid);
+    expect(await service.update(update)).toEqual(replaced);
+    expect((await service.getByUuid(category.uuid)).images).toEqual(replaced.images);
+    const tree = await service.getTree(shopUuid);
+    expect(tree.nodes.find((node) => node.uuid === category.uuid)?.images).toEqual(replaced.images);
+    const [cleanup] = await source.query(
+      "SELECT payload, schema_version FROM outbox_event WHERE event_type='store.category.images.removed' AND aggregate_uuid=$1",
+      [category.uuid],
+    );
+    expect(cleanup).toEqual({ payload: { imageUuids: [first.uuid] }, schema_version: 1 });
+    const input = {
+      commandId: randomUUID(),
+      uuid: category.uuid,
+      expectedVersion: 3,
+      name: category.name,
+      description: null,
+      parentUuid: null,
+    };
+    await expect(service.update({ ...input, images: [{ imageUuid: randomUUID() }] })).rejects.toThrow('Unknown image');
+    expect((await service.getByUuid(category.uuid)).version).toBe(3);
+    expect((await service.getByUuid(category.uuid)).images).toEqual(replaced.images);
+    for (const images of [[{ imageUuid: second.uuid }, { imageUuid: second.uuid }], null]) {
+      await expect(
+        service.update({ ...input, commandId: randomUUID(), images: images as never }),
+      ).rejects.toBeDefined();
+    }
+    const removed = await service.update({ ...input, commandId: randomUUID(), images: [] });
+    expect(removed.images).toEqual([]);
+    const events = await source.query(
+      "SELECT payload FROM outbox_event WHERE event_type='store.category.images.removed' AND aggregate_uuid=$1 ORDER BY aggregate_version",
+      [category.uuid],
+    );
+    expect(events).toEqual([{ payload: { imageUuids: [first.uuid] } }, { payload: { imageUuids: [second.uuid] } }]);
+  });
+
+  it('applies only newer ready File metadata to assigned images and acknowledges after SQL', async () => {
+    const image = { uuid: randomUUID(), fileName: 'original.webp', version: 1 };
+    imageSnapshots.set(image.uuid, image);
+    const category = await service.create({
+      commandId: randomUUID(),
+      shopUuid,
+      parentUuid: null,
+      name: 'Фото с метаданными',
+      description: null,
+      images: [{ imageUuid: image.uuid }],
+    });
+    const channel = {
+      ack: () => undefined,
+      nack: () => {
+        throw new Error('Unexpected NACK');
+      },
+    };
+    const controller = new CategoryImageEventController(source);
+    const context = new RmqContext([{}, channel, 'file.updated.v1']);
+    const event = (version: number, name: string) => ({
+      eventUuid: randomUUID(),
+      eventType: 'file.updated.v1',
+      producer: 'file_srv',
+      schemaVersion: 1,
+      payload: { uuid: image.uuid, version, name, status: 'ready' },
+    });
+    await controller.changed(event(3, 'latest.webp'), context);
+    await controller.changed(event(2, 'stale.webp'), context);
+    const read = await service.getByUuid(category.uuid);
+    expect(read.images[0].fileName).toBe('latest.webp');
+    expect(read.version).toBe(1);
+    // A retained image cannot be downgraded by a lagging Product projection.
+    const saved = await service.update({
+      commandId: randomUUID(),
+      uuid: category.uuid,
+      expectedVersion: 1,
+      name: category.name,
+      description: null,
+      parentUuid: null,
+      images: [{ imageUuid: image.uuid }],
+    });
+    expect(saved.images[0].fileName).toBe('latest.webp');
   });
 });
