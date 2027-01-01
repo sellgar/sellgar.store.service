@@ -9,6 +9,9 @@ import { ProductSnapshotModel } from '../api/v1/store-product/model/product-snap
 import { RecordClarificationModel } from '../api/v1/store-product/model/record-clarification.model';
 import { StoreProductModel } from '../api/v1/store-product/model/store-product.model';
 import { RecordInventoryModel } from '../api/v1/store-product/model/record-inventory.model';
+import { BrandSnapshotModel } from '../api/v1/store-product/model/brand-snapshot.model';
+import { BrandSnapshotImageModel } from '../api/v1/store-product/model/brand-snapshot-image.model';
+import { VariantSnapshotImageModel } from '../api/v1/store-product/model/variant-snapshot-image.model';
 import { VariantSnapshotModel } from '../api/v1/store-product/model/variant-snapshot.model';
 import { CommandRequestModel } from '../api/v1/store-product/model/command-request.model';
 import { AccountingRecordModel } from '../api/v1/store-product/model/accounting-record.model';
@@ -44,6 +47,9 @@ export class StoreDatabaseOptions {
         StoreProductCategoryModel,
         RecordInventoryModel,
         VariantSnapshotModel,
+        VariantSnapshotImageModel,
+        BrandSnapshotModel,
+        BrandSnapshotImageModel,
         CommandRequestModel,
         AccountingRecordModel,
         InventoryMovementModel,

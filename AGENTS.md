@@ -15,12 +15,25 @@
 - Не добавлять cart/order lifecycle в этот сервис.
 - Не хранить catalog product data как источник истины; хранить external UUID и
   минимальные snapshots для локальной проверки и read-model.
-- `product_snapshot` и `variant_snapshot` должны оставаться минимальными: UUID,
-  `source_version`, имя, статус и технические timestamps; `product_snapshot` также
-  хранит nullable `brandCode` для SQL-фильтрации. `shop_snapshot` хранит UUID,
-  `source_version`, имя и технические timestamps; lifecycle у Shop отсутствует.
-- Полную модель товара/варианта/магазина собирает gateway/BFF через сервисы
-  владельцы, а не `store_srv`.
+- `product_snapshot` и `variant_snapshot` содержат минимально **достаточные** данные отображения:
+  идентификаторы, версии, названия, описания, статус, ссылку на бренд, заполненные характеристики
+  с подписями/единицами и используемыми опциями. Поля шаблона без значений и метаданные
+  редактора каталога не копируются.
+- Бренд хранится в отдельной `brand_snapshot`, изображение бренда — OneToOne
+  `brand_snapshot_image`. FK `product_snapshot.brand_code` связывает товар с брендом.
+  `brand.created/updated` обновляют бренд через собственные outbox/inbox и версию,
+  без перепубликации товаров.
+- Связи изображений: `product_snapshot` OneToMany `variant_snapshot`,
+  `variant_snapshot` OneToMany `variant_snapshot_image`. Изображения принадлежат варианту.
+- `variant_snapshot_image` хранит упорядоченные source/path/fileName/imageUuid варианта.
+  Это локальные ссылки отображения из Product snapshot, не общая File-проекция.
+- Store самостоятельно читает список и карточку торговой позиции из своей БД.
+  Client gateway не обращается к Product/Brand для этих запросов. Product нужен
+  обработчикам событий и явному восстановлению, не пользовательскому чтению.
+- Список `store.offer.getAll` выбирает до 8 изображений на каждый вариант в SQL,
+  по sort_order/image_uuid. `getByUuid` получает полный набор. Это правило выборки,
+  не ограничение хранения или Thumbs. Соседние предложения исключают текущий UUID
+  и выбирают по одному изображению в SQL; шлюз не сокращает полученный набор.
 - Currency является общей бизнес-сущностью и называется `currency`, без
   `shopCurrency`, `variantCurrency` или других переименований.
 - Product/variant snapshot consumer должен применять `payload.status` как источник истины. Имя события
@@ -41,17 +54,24 @@
 - Остатки не менять через `updateStoreProduct`. Текущее состояние хранит
   `record_inventory`, история причин хранится в `inventory_movement`; они пишутся
   вместе отдельными inventory-командами.
-- Все read-команды `store.product.getAll`/`getByUuid` и `store.offer.getAll`/`getByUuid`
+- Команды списков `store.product.getAll` и `store.offer.getAll`
   принимают один плоский `query`: search, shopUuid, productUuid, productStatus,
   productShowing, variantStatus, variantShowing, quantityMin/Max, reservedMin/Max,
-  availableMin/Max. Обычные чтения исключают собственные archived StoreProduct/StoreOffer
-  в SQL до пагинации, включая вложенные offers и siblingOffers. Disabled и скрытые
-  записи не являются архивом. Архивный UUID даёт NotFound; query не снимает ограничение.
+  availableMin/Max. Списки и публичная карточка предложения исключают собственные
+  archived StoreProduct/StoreOffer в SQL, включая вложенные offers и siblingOffers.
+  Disabled и скрытые записи не являются архивом.
+- Административная `store.product.getByUuid` принимает только `{ uuid }`, без query.
+  Она возвращает полный товар с вариантами и учётными записями, включая архивные,
+  скрытые и нулевые остатки. Используется то же полное чтение, что для снимка.
 - Read Entity допускает offers=[]: собственный статус корня не определяется
   наличием действующих предложений. Ограничение команды создания не ослабляется.
 - Фильтры применяются SQL к одной цепочке product–offer–record и ограничивают
   состав вложенных offers/records. Границы включительные; false и 0 не пропускаются.
-  Query карточки проверяется так же, как query списка; отсутствие совпадений дает 404.
+  Эти фильтры не передаются в получение сущности по UUID.
+- Публичная `store.offer.getByUuid` принимает только `{ uuid }`, без query.
+  Видимость Store Product/Offer и доступность записи (> 0) закреплены в SQL,
+  включая siblingOffers. Скрытый UUID или отсутствие доступного остатка дают 404.
+  Поиск, категории, бренды, сортировка и пагинация не меняют получение карточки.
 - `categoryUuid` принимает UUID или массив UUID и выбирает объединение выбранных
   категорий со всеми их потомками (ИЛИ между ветками, И с остальными фильтрами) через
   recursive CTE и EXISTS по привязкам Store Product. Совпадение нескольких привязок
@@ -60,12 +80,14 @@
   список; пустой массив также даёт пустой список. Без параметра категория не
   ограничивает выдачу; null и не-UUID, в том числе внутри массива, отклоняются.
 - `brandCode` принимает строку или массив кодов; между кодами ИЛИ, с остальными
-  фильтрами И. Сравнение точное, по product_snapshot.brand_code; набор брендов,
-  свойства и изображения в Store не копируются. Пустой массив даёт пустую выдачу.
+  фильтрами И. Сравнение точное, по product_snapshot.brand_code; данные отображения
+  бренда берутся из связанной brand_snapshot. Пустой массив даёт пустую выдачу.
   Код сохраняется из product.created/updated и полного synchronizeProduct.
   Снимок без brandCode не стирает уже известный код. Старые NULL-проекции перед
   включением фильтра заполняются существующей store.catalog.synchronize.
-- Политику показа и наличия витрины задает client gateway, не Store. Архив каталога
+- Публичные список и карточка закрепляют в SQL Store active-статусы Store Product/Offer,
+  showing=true и положительный доступный остаток. Client gateway передаёт только магазин
+  и пользовательские фильтры списка; условия публичной выдачи не задаются параметрами. Архив каталога
   каскадно архивирует продажи: Product — StoreProduct и все его StoreOffer;
   Variant — соответствующие StoreOffer во всех магазинах. Учётки, цены и остатки
   сохраняются. CatalogArchiveRepository вызывается в транзакции применения
@@ -86,6 +108,10 @@
 - Внешние события применять через idempotent `inbox_event`; при `version_gap`
   или `missing_parent` писать `sync_issue`, а не применять событие вслепую.
 - При разрыве версий Product consumer вызывает существующий CatalogSyncService и восстанавливает полный снимок у Product service до ACK. Ошибка восстановления приводит к NACK/requeue; `synchronizeProduct` закрывает покрытые снимком sync_issue и parked inbox-записи. Порядок доставки событий не должен оставлять проекцию навсегда устаревшей.
+- Shop gap восстанавливается через shop.getByUuid до ACK. SHOP_COMMAND_QUEUE указывает
+  на командную очередь Shop. UUID и версия ответа проверяются; снимок не может быть старше
+  полученного события. Upsert, закрытие sync_issue и parked inbox выполняются в одной
+  транзакции под общей с событиями блокировкой агрегата. Ошибка — NACK/requeue.
 - Повтор parked Product-события снова требует восстановления, даже если предшественник уже применён. Иначе неудавшийся recovery может закончиться ACK без закрытия остальных разрывов. Проверка: `yarn test:integration snapshot-recovery` использует только временную схему PostgreSQL.
 
 ## Проверка
@@ -102,8 +128,8 @@ yarn build
 ```
 
 Изменения схемы выполняются явными миграциями, synchronize отключен. Сверяйте
-контракты и примеры команд с README.md. Product snapshot принимает только
-product_srv schemaVersion=3. Bootstrap: один Nest-контекст с двумя RMQ-очередями и внутренним health HTTP на 8080.
+контракты и примеры команд с README.md. Product snapshot принимает
+product_srv schemaVersion=3/4; новый контракт ссылок source/path приходит в schemaVersion=4. Bootstrap: один Nest-контекст с двумя RMQ-очередями и внутренним health HTTP на 8080.
 OutboxModule из @sellgar/outbox подключается один раз в ApiV1Module. Общий пакет
 в code/library/sellgar.outbox.library владеет writer, repository, relay, retry, timeout
 и метриками. В сервисе остаются STORE_OUTBOX_OPTIONS и доменный StoreEventRepository,
@@ -214,20 +240,9 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 
 ## Изображения категорий
 
-- category_image хранит imageUuid, порядок и минимальные производные fileName/sourceVersion;
-  bytes и lifecycle остаются в Media/File. Формат images[] как у бренда: отсутствие
-  поля в update сохраняет фото, [] очищает, переданный список заменяет его атомарно
-  с версией категории и category event. Старая БД обновляется явной миграцией.
-- При назначении новой ссылки метаданные читаются существующим
-  catalog.v2.image.getByUuid через PRODUCT_COMMAND_SERVICE; новый env/queue не нужен.
-  file.updated.v1 обновляет только более новые ready-метаданные назначенных файлов.
-- Очистка отсоединённых изображений: store.category.images.removed, schemaVersion=1,
-  producer=store_srv, payload.imageUuids. Outbox aggregateType=category_images
-  отделён от category, поскольку на одну версию категории сохраняется и обычное
-  событие, и cleanup; уникальность outbox aggregate/version не ослабляется.
-- File удаляет старые объекты после commit. Исторические команды/события без images
-  читаются с пустым массивом. Выбор конечных категорий Store Product не меняется.
-
-- Новое изображение ожидает file-outbox → Product projection: только 404 повторяется
-  с задержками 100/200/400/800/1000 мс, RPC ограничен 2 сек. Остальные ошибки не
-  повторяются. Сохранённая ссылка использует уже известные метаданные Store.
+- Category.image — OneToOne к category_image, уникальный category_uuid. Запись владеет
+  imageUuid (локальный ID), source=s3|external, path, fileName, sortOrder=0.
+- images[] на границе содержит максимум одну запись. PATCH без поля сохраняет её,
+  [] очищает. Связь, версия категории и собственное category event атомарны.
+- File/Product image lookup, File consumer и category cleanup events удалены.
+  Замена ссылки не удаляет S3. Product schemaVersion=3/4 принимаются минимальной проекцией.

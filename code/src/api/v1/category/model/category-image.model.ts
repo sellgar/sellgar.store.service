@@ -1,17 +1,19 @@
-import { Check, Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn } from 'typeorm';
+import { Check, Column, Entity, Index, JoinColumn, OneToOne, PrimaryColumn } from 'typeorm';
 import { CategoryModel } from './category.model';
 
 @Entity('category_image')
-@Index('category_image_image_idx', ['imageUuid'])
+@Index('category_image_owner_uq', ['categoryUuid'], { unique: true })
+@Check('category_image_source_ck', "source IN ('s3','external')")
+@Check('category_image_path_ck', 'length(path)>0')
 @Check('category_image_order_ck', 'sort_order >= 0')
-@Check('category_image_source_version_ck', 'source_version >= 1')
 export class CategoryImageModel {
   @PrimaryColumn({ name: 'category_uuid', type: 'uuid' }) categoryUuid: string;
   @PrimaryColumn({ name: 'image_uuid', type: 'uuid' }) imageUuid: string;
   @Column({ name: 'file_name', type: 'varchar', length: 256 }) fileName: string;
-  @Column({ name: 'source_version', type: 'int' }) sourceVersion: number;
+  @Column({ type: 'text' }) source: 's3' | 'external';
+  @Column({ type: 'text' }) path: string;
   @Column({ name: 'sort_order', type: 'int', default: 0 }) sortOrder: number;
-  @ManyToOne(() => CategoryModel, { onDelete: 'RESTRICT' })
+  @OneToOne(() => CategoryModel, (category) => category.image, { onDelete: 'RESTRICT' })
   @JoinColumn({
     name: 'category_uuid',
     referencedColumnName: 'uuid',

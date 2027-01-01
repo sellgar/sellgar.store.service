@@ -12,4 +12,5 @@ environmentFile:
     AMQP_STORE_SRV_EVENT_QUEUE=store_srv.event.queue
     AMQP_EVENTS_EXCHANGE=event.exchange
     PRODUCT_COMMAND_QUEUE=product.commands
+    SHOP_COMMAND_QUEUE=shop_srv.command.queue
     OUTBOX_PUBLISH_INTERVAL_MS=250

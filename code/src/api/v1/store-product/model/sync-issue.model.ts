@@ -12,7 +12,7 @@ export class SyncIssueModel {
   @Column({ name: 'aggregate_type', type: 'varchar', length: 128 })
   aggregateType: string;
 
-  @Column({ name: 'aggregate_uuid', type: 'uuid' })
+  @Column({ name: 'aggregate_id', type: 'varchar', length: 256 })
   aggregateId: string;
 
   @Column({ name: 'expected_version', type: 'int', nullable: true })

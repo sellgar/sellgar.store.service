@@ -1,4 +1,4 @@
-import { IsInt, IsISO8601, IsObject, IsString, IsUUID, Min } from 'class-validator';
+import { IsInt, IsISO8601, IsObject, IsString, IsUUID, Min, MinLength, MaxLength } from 'class-validator';
 
 export class IntegrationEventDto {
   @IsUUID()
@@ -17,7 +17,9 @@ export class IntegrationEventDto {
   @IsString()
   aggregateType: string;
 
-  @IsUUID()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(256)
   aggregateId: string;
 
   @IsInt()

@@ -1,7 +1,7 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryColumn } from 'typeorm';
 
 @Entity('inbox_event')
-@Index(['aggregateType', 'aggregateId', 'aggregateVersion'])
+@Index('inbox_event_aggregate_idx', ['aggregateType', 'aggregateId', 'aggregateVersion'])
 export class InboxEventModel {
   @PrimaryColumn('uuid', { name: 'event_uuid' })
   eventUuid: string;
@@ -18,7 +18,7 @@ export class InboxEventModel {
   @Column({ name: 'aggregate_type', type: 'varchar', length: 128 })
   aggregateType: string;
 
-  @Column({ name: 'aggregate_uuid', type: 'uuid' })
+  @Column({ name: 'aggregate_id', type: 'varchar', length: 256 })
   aggregateId: string;
 
   @Column({ name: 'aggregate_version', type: 'int' })

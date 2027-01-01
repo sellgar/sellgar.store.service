@@ -12,12 +12,11 @@ export class CategoryRepository {
   constructor(private readonly source: DataSource) {}
 
   async getByUuid(uuid: string): Promise<CategoryEntity> {
-    const category = await this.source.getRepository(CategoryModel).findOneBy({ uuid });
+    const category = await this.source
+      .getRepository(CategoryModel)
+      .findOne({ where: { uuid }, relations: { image: true } });
     if (!category) throw new NotFoundException('Категория не найдена.');
-    category.images = await this.source.manager.find(CategoryImageModel, {
-      where: { categoryUuid: uuid },
-      order: { sortOrder: 'ASC', imageUuid: 'ASC' },
-    });
+    category.images = category.image ? [category.image] : [];
     return plainToInstance(
       CategoryEntity,
       { ...category, createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() },
@@ -31,16 +30,10 @@ export class CategoryRepository {
 
     const categories = await this.source.getRepository(CategoryModel).find({
       where: { shopUuid },
+      relations: { image: true },
       order: { sortOrder: 'ASC', uuid: 'ASC' },
     });
-    const images =
-      categories.length === 0
-        ? []
-        : await this.source.manager.find(CategoryImageModel, {
-            where: { categoryUuid: In(categories.map((category) => category.uuid)) },
-            order: { sortOrder: 'ASC', imageUuid: 'ASC' },
-          });
-    for (const category of categories) category.images = images.filter((image) => image.categoryUuid === category.uuid);
+    for (const category of categories) category.images = category.image ? [category.image] : [];
     return categories;
   }
 }

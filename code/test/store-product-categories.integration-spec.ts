@@ -1,3 +1,4 @@
+import { BrandSnapshotRepository } from '../src/api/v1/store-product/repository/brand-snapshot.repository';
 import 'reflect-metadata';
 import { catalogArchives } from './catalog-archives.fixture';
 
@@ -110,7 +111,10 @@ describe('Store product category assignments in PostgreSQL', () => {
       new InventoryRepository(commands, events),
       new CommandFactory(),
     );
-    snapshots = new SnapshotEventService(source, catalogArchives(source));
+    snapshots = new SnapshotEventService(source, catalogArchives(source), new BrandSnapshotRepository());
+    await source.query(
+      "INSERT INTO brand_snapshot(code,source_version,name) VALUES ('apple',1,'Apple'),('samsung',1,'Samsung')",
+    );
     await source.query(`INSERT INTO currency(code,value) VALUES ('RUB','Российский рубль')`);
     await source.query(`INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Магазин')`, [shopUuid]);
     await snapshots.apply(event(productUuid, 1));
@@ -145,6 +149,9 @@ describe('Store product category assignments in PostgreSQL', () => {
 
   it('creates a product with several leaves and returns them in reads and outbox', async () => {
     product = await service.create({ ...input(), categoryUuids: [leafUuid, secondLeafUuid] });
+    await source.query('UPDATE record_inventory SET quantity=1 WHERE record_uuid=$1', [
+      product.offers[0].records[0].uuid,
+    ]);
     const details = await service.getOffer(product.offers[0].uuid);
     expect(details.categories).toEqual(
       [
@@ -186,6 +193,9 @@ describe('Store product category assignments in PostgreSQL', () => {
       parentUuid: root.uuid,
       description: null,
     });
+    await source.query('UPDATE record_inventory SET quantity=1 WHERE record_uuid=$1', [
+      product.offers[0].records[0].uuid,
+    ]);
     const details = await service.getOffer(product.offers[0].uuid);
     expect(details.categories.find((path) => path.categoryUuid === leafUuid)?.items).toEqual([
       { uuid: root.uuid, code: 'dom', name: 'Дом' },
@@ -204,9 +214,7 @@ describe('Store product category assignments in PostgreSQL', () => {
       expect(products.items[0].categoryUuids).toEqual([leafUuid, secondLeafUuid].sort());
       expect(offers.items.map((item) => item.uuid)).toEqual([product.offers[0].uuid]);
       expect(offers.items.length).toBe(1);
-      expect((await service.getOffer(product.offers[0].uuid, { categoryUuid })).offer.uuid).toBe(
-        product.offers[0].uuid,
-      );
+      expect((await service.getOffer(product.offers[0].uuid)).offer.uuid).toBe(product.offers[0].uuid);
     }
   });
 
@@ -238,7 +246,7 @@ describe('Store product category assignments in PostgreSQL', () => {
 
   it('combines category selection with search, visibility, status and inventory conditions', async () => {
     const query = { shopUuid, categoryUuid: rootUuid };
-    const matching = await service.getOffers({ ...query, search: 'Майк', productShowing: true, availableMax: 0 });
+    const matching = await service.getOffers({ ...query, search: 'Майк', productShowing: true, availableMax: 1 });
     expect(matching.items.map((item) => item.uuid)).toEqual([product.offers[0].uuid]);
     for (const filters of [
       { search: 'несуществующий' },
@@ -246,7 +254,7 @@ describe('Store product category assignments in PostgreSQL', () => {
       { variantShowing: false },
       { productStatus: StoreProductStatus.ARCHIVED },
       { variantStatus: StoreOfferStatus.ARCHIVED },
-      { availableMin: 1 },
+      { availableMin: 2 },
     ]) {
       expect(await service.getOffers({ ...query, ...filters })).toMatchObject({
         items: [],
@@ -268,6 +276,9 @@ describe('Store product category assignments in PostgreSQL', () => {
       description: null,
     });
     const foreignProduct = await service.create({ ...input(), shopUuid: otherShopUuid, categoryUuids: [foreignUuid] });
+    await source.query('UPDATE record_inventory SET quantity=1 WHERE record_uuid=$1', [
+      foreignProduct.offers[0].records[0].uuid,
+    ]);
     expect((await service.getOffers({ categoryUuid: foreignUuid })).items.map((item) => item.uuid)).toEqual([
       foreignProduct.offers[0].uuid,
     ]);
@@ -304,10 +315,8 @@ describe('Store product category assignments in PostgreSQL', () => {
         items: [],
         meta: { limit: 50, nextToken: null },
       });
-      await expect(service.getOffer(product.offers[0].uuid, { shopUuid, categoryUuid })).rejects.toMatchObject({
-        status: 404,
-      });
-      await expect(service.getByUuid(product.uuid, { shopUuid, categoryUuid })).rejects.toMatchObject({ status: 404 });
+      expect((await service.getOffer(product.offers[0].uuid)).offer.uuid).toBe(product.offers[0].uuid);
+      expect((await service.getByUuid(product.uuid)).uuid).toBe(product.uuid);
     }
     expect((await service.getOffers({ shopUuid })).items.map((item) => item.uuid)).toEqual([product.offers[0].uuid]);
     expect((await service.getAll({ shopUuid })).items.map((item) => item.uuid)).toEqual([product.uuid]);
@@ -333,6 +342,9 @@ describe('Store product category assignments in PostgreSQL', () => {
         },
       ],
     });
+    await source.query('UPDATE record_inventory SET quantity=1 WHERE record_uuid=$1', [
+      other.offers[0].records[0].uuid,
+    ]);
     const query = { shopUuid, categoryUuid: rootUuid };
     for (const [brandCode, expected] of [
       ['apple', [product.offers[0].uuid]],
@@ -350,12 +362,10 @@ describe('Store product category assignments in PostgreSQL', () => {
       expect((await service.getAll({ ...query, brandCode })).items.length).toBe(expected.length);
     }
     expect(
-      (await service.getOffers({ ...query, brandCode: 'apple', search: 'Син', availableMax: 0 })).items.length,
+      (await service.getOffers({ ...query, brandCode: 'apple', search: 'Син', availableMax: 1 })).items.length,
     ).toBe(1);
-    expect((await service.getOffers({ ...query, brandCode: 'apple', availableMin: 1 })).items).toEqual([]);
-    await expect(service.getOffer(product.offers[0].uuid, { brandCode: 'samsung' })).rejects.toMatchObject({
-      status: 404,
-    });
+    expect((await service.getOffers({ ...query, brandCode: 'apple', availableMin: 2 })).items).toEqual([]);
+    expect((await service.getOffer(product.offers[0].uuid)).offer.uuid).toBe(product.offers[0].uuid);
   });
 
   it('fills existing projections by same-version synchronization and keeps newer brand changes', async () => {
@@ -404,7 +414,7 @@ describe('Store product category assignments in PostgreSQL', () => {
       categoryUuids: [],
     });
     expect(product.categoryUuids).toEqual([]);
-    expect((await service.getOffer(product.offers[0].uuid)).categories).toEqual([]);
+    await expect(service.getOffer(product.offers[0].uuid)).rejects.toMatchObject({ status: 404 });
     expect(
       await source.query('SELECT 1 FROM store_product_category WHERE store_product_uuid=$1', [product.uuid]),
     ).toEqual([]);

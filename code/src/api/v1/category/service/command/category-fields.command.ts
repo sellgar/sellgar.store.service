@@ -10,11 +10,13 @@ import {
   MaxLength,
   MinLength,
   ValidateIf,
+  ArrayMaxSize,
 } from 'class-validator';
 
 export class CategoryFieldsCommand {
   @Expose()
   @ValidateIf((_object, value) => value !== undefined)
+  @ArrayMaxSize(1)
   @IsArray()
   @ArrayUnique((image: CategoryImageCommand | null) =>
     typeof image?.imageUuid === 'string' ? image.imageUuid.toLowerCase() : image?.imageUuid,

@@ -3,6 +3,7 @@ import { Ctx, EventPattern, MessagePattern, Payload, RmqContext } from '@nestjs/
 
 import { IntegrationEventDto } from '../service/dto/integration-event.dto';
 import { CatalogSyncService } from '../service/catalog-sync.service';
+import { ShopSyncService } from '../service/shop-sync.service';
 import { SynchronizeProductDto } from './dto/synchronize-product.dto';
 import { SnapshotEventService } from '../service/snapshot-event.service';
 
@@ -11,6 +12,7 @@ export class SnapshotEventController {
   constructor(
     private readonly snapshotEventService: SnapshotEventService,
     private readonly catalogSync: CatalogSyncService,
+    private readonly shopSync: ShopSyncService,
   ) {}
 
   @EventPattern<string>('shop.created')
@@ -20,6 +22,16 @@ export class SnapshotEventController {
 
   @EventPattern<string>('shop.updated')
   applyShopUpdatedEvent(@Payload() event: IntegrationEventDto, @Ctx() context: RmqContext) {
+    return this.apply(event, context);
+  }
+
+  @EventPattern<string>('brand.created')
+  applyBrandCreatedEvent(@Payload() event: IntegrationEventDto, @Ctx() context: RmqContext) {
+    return this.apply(event, context);
+  }
+
+  @EventPattern<string>('brand.updated')
+  applyBrandUpdatedEvent(@Payload() event: IntegrationEventDto, @Ctx() context: RmqContext) {
     return this.apply(event, context);
   }
 
@@ -48,10 +60,21 @@ export class SnapshotEventController {
         status === 'parked' &&
         event.producer === 'product_srv' &&
         event.aggregateType === 'product' &&
-        event.schemaVersion === 3
+        [3, 4].includes(event.schemaVersion)
       ) {
         await this.catalogSync.synchronize(event.aggregateId);
       }
+
+      if (
+        status === 'parked' &&
+        event.producer === 'product_srv' &&
+        event.aggregateType === 'brand' &&
+        event.schemaVersion === 1
+      )
+        await this.catalogSync.synchronizeBrand(event.aggregateId);
+
+      if (status === 'parked' && event.producer === 'shop_srv' && event.aggregateType === 'shop')
+        await this.shopSync.synchronize(event.aggregateId, event.aggregateVersion);
 
       channel.ack(message);
     } catch (error) {

@@ -31,9 +31,8 @@ export class StoreProductService {
     await validateOrReject(result);
     return result;
   }
-  async getByUuid(uuid: string, input: Partial<GetAllStoreProductsCommand> = {}) {
-    const query = await this.commands.create(GetAllStoreProductsCommand, input);
-    return this.queries.getByUuid(uuid, query);
+  getByUuid(uuid: string) {
+    return this.queries.getByUuid(uuid);
   }
   getByRecordUuid(recordUuid: string) {
     return this.queries.getByRecordUuid(recordUuid);
@@ -59,9 +58,8 @@ export class StoreProductService {
     await validateOrReject(result);
     return result;
   }
-  async getOffer(uuid: string, input: Partial<GetAllStoreProductsCommand> = {}) {
-    const query = await this.commands.create(GetAllStoreProductsCommand, input);
-    return this.queries.getOffer(uuid, query);
+  getOffer(uuid: string) {
+    return this.queries.getOffer(uuid);
   }
   async create(input: CreateStoreProductCommand) {
     return this.repository.create(await this.commands.create(CreateStoreProductCommand, input));

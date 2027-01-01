@@ -3,16 +3,22 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { plainToInstance } from 'class-transformer';
 import { validateOrReject } from 'class-validator';
 
-import { DataSource, EntityManager, LessThanOrEqual } from 'typeorm';
+import { DataSource, EntityManager, In, LessThanOrEqual } from 'typeorm';
 
 import { InboxEventModel } from '../model/inbox-event.model';
 import { ProductSnapshotModel } from '../model/product-snapshot.model';
 import { ShopSnapshotModel } from '../model/shop-snapshot.model';
 import { SyncIssueModel } from '../model/sync-issue.model';
+import { VariantSnapshotImageModel } from '../model/variant-snapshot-image.model';
+import type { CatalogField } from '../model/catalog-field';
 import { VariantSnapshotModel } from '../model/variant-snapshot.model';
 
 import { IntegrationEventDto } from './dto/integration-event.dto';
+import { ShopSnapshotPayloadDto } from './dto/shop-snapshot-payload.dto';
 import { ProductSnapshotPayloadDto } from './dto/product-snapshot-payload.dto';
+import { BrandSnapshotRepository } from '../repository/brand-snapshot.repository';
+import { BrandSnapshotModel } from '../model/brand-snapshot.model';
+import { BrandSnapshotPayloadDto } from './dto/brand-snapshot-payload.dto';
 import { CatalogArchiveRepository } from '../repository/catalog-archive.repository';
 
 type EventApplyStatus = 'processed' | 'ignored' | 'parked';
@@ -22,6 +28,7 @@ export class SnapshotEventService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly archives: CatalogArchiveRepository,
+    private readonly brands: BrandSnapshotRepository,
   ) {}
 
   async apply(event: IntegrationEventDto) {
@@ -35,20 +42,19 @@ export class SnapshotEventService {
         return existing.status;
       }
 
-      if (
-        existing?.status === 'parked' &&
-        event.producer === 'product_srv' &&
-        event.aggregateType === 'product' &&
-        event.schemaVersion === 3
-      ) {
-        return 'parked';
-      }
+      if (existing?.status === 'parked') return 'parked';
 
       let status: EventApplyStatus = 'ignored';
 
-      if (event.aggregateType === 'shop') {
+      if (event.aggregateType === 'shop' && event.producer === 'shop_srv') {
         status = await this.applyShopEvent(manager, event);
-      } else if (event.aggregateType === 'product' && event.producer === 'product_srv' && event.schemaVersion === 3) {
+      } else if (event.aggregateType === 'brand' && event.producer === 'product_srv' && event.schemaVersion === 1) {
+        status = await this.applyBrandEvent(manager, event);
+      } else if (
+        event.aggregateType === 'product' &&
+        event.producer === 'product_srv' &&
+        [3, 4].includes(event.schemaVersion)
+      ) {
         status = await this.applyProductEvent(manager, event);
       }
 
@@ -83,6 +89,44 @@ export class SnapshotEventService {
     return 'processed';
   }
 
+  async synchronizeShop(payload: ShopSnapshotPayloadDto): Promise<void> {
+    await validateOrReject(payload, { whitelist: true });
+    await this.dataSource.transaction(async (manager) => {
+      await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`shop_srv:shop:${payload.uuid}`]);
+      const current = await manager.findOneBy(ShopSnapshotModel, { shopUuid: payload.uuid });
+      if (!current || current.sourceVersion <= payload.version)
+        await manager.upsert(
+          ShopSnapshotModel,
+          { shopUuid: payload.uuid, sourceVersion: payload.version, name: payload.name, syncedAt: new Date() },
+          ['shopUuid'],
+        );
+
+      const coveredVersion = Math.max(current?.sourceVersion ?? 0, payload.version);
+      await manager.update(
+        SyncIssueModel,
+        {
+          producer: 'shop_srv',
+          aggregateType: 'shop',
+          aggregateId: payload.uuid,
+          receivedVersion: LessThanOrEqual(coveredVersion),
+          status: 'open',
+        },
+        { status: 'resolved', resolvedAt: new Date() },
+      );
+      await manager.update(
+        InboxEventModel,
+        {
+          producer: 'shop_srv',
+          aggregateType: 'shop',
+          aggregateId: payload.uuid,
+          aggregateVersion: LessThanOrEqual(coveredVersion),
+          status: 'parked',
+        },
+        { status: 'ignored', processedAt: new Date() },
+      );
+    });
+  }
+
   private async applyProductEvent(manager: EntityManager, event: IntegrationEventDto): Promise<EventApplyStatus> {
     const payload = plainToInstance(ProductSnapshotPayloadDto, event.payload);
     await validateOrReject(payload, { whitelist: true });
@@ -102,6 +146,7 @@ export class SnapshotEventService {
       return preflightStatus;
     }
 
+    if (payload.brand) await this.brands.synchronize(manager, payload.brand);
     await manager.upsert(
       ProductSnapshotModel,
       [
@@ -110,6 +155,8 @@ export class SnapshotEventService {
           sourceProducer: 'product_srv',
           sourceVersion: event.aggregateVersion,
           name: payload.name,
+          description: payload.description,
+          properties: payload.properties === undefined ? undefined : this.displayProperties(payload.properties),
           brandCode: payload.brandCode ?? current?.brandCode ?? null,
           status: payload.status,
           syncedAt: new Date(),
@@ -129,6 +176,8 @@ export class SnapshotEventService {
           productUuid: event.aggregateId,
           sourceVersion: event.aggregateVersion,
           name: variant.name,
+          description: variant.description,
+          properties: variant.properties === undefined ? undefined : this.displayProperties(variant.properties),
           status: variant.status,
           syncedAt: new Date(),
         })),
@@ -136,6 +185,7 @@ export class SnapshotEventService {
       );
     }
 
+    await this.replaceImages(manager, payload);
     await this.archives.apply(manager, payload);
     return 'processed';
   }
@@ -148,6 +198,7 @@ export class SnapshotEventService {
       ]);
       const current = await manager.findOneBy(ProductSnapshotModel, { productUuid: payload.uuid });
       if (current?.sourceProducer === 'product_srv' && current.sourceVersion > payload.version) return;
+      if (payload.brand) await this.brands.synchronize(manager, payload.brand);
       await manager.upsert(
         ProductSnapshotModel,
         {
@@ -155,6 +206,8 @@ export class SnapshotEventService {
           sourceProducer: 'product_srv',
           sourceVersion: payload.version,
           name: payload.name,
+          description: payload.description,
+          properties: payload.properties === undefined ? undefined : this.displayProperties(payload.properties),
           brandCode: payload.brandCode ?? current?.brandCode ?? null,
           status: payload.status,
           syncedAt: new Date(),
@@ -171,11 +224,14 @@ export class SnapshotEventService {
             productUuid: payload.uuid,
             sourceVersion: payload.version,
             name: variant.name,
+            description: variant.description,
+            properties: variant.properties === undefined ? undefined : this.displayProperties(variant.properties),
             status: variant.status,
             syncedAt: new Date(),
           })),
           ['variantUuid'],
         );
+      await this.replaceImages(manager, payload);
       await this.archives.apply(manager, payload);
       await manager.update(
         SyncIssueModel,
@@ -200,6 +256,71 @@ export class SnapshotEventService {
         { status: 'ignored', processedAt: new Date() },
       );
     });
+  }
+
+  private async applyBrandEvent(manager: EntityManager, event: IntegrationEventDto): Promise<EventApplyStatus> {
+    const payload = plainToInstance(BrandSnapshotPayloadDto, event.payload);
+    await validateOrReject(payload, { whitelist: true });
+    if (payload.code !== event.aggregateId || payload.version !== event.aggregateVersion)
+      throw new Error('Brand event envelope does not match its payload');
+    const current = await manager.findOneBy(BrandSnapshotModel, { code: payload.code });
+    const status = await this.checkVersion(manager, event, current?.sourceVersion);
+    if (status !== 'processed') return status;
+    await this.brands.synchronize(manager, payload);
+    return 'processed';
+  }
+
+  async synchronizeBrand(payload: BrandSnapshotPayloadDto): Promise<void> {
+    await validateOrReject(payload, { whitelist: true });
+    await this.dataSource.transaction(async (manager) => {
+      await this.brands.synchronize(manager, payload);
+      await manager.update(
+        SyncIssueModel,
+        {
+          producer: 'product_srv',
+          aggregateType: 'brand',
+          aggregateId: payload.code,
+          receivedVersion: LessThanOrEqual(payload.version),
+          status: 'open',
+        },
+        { status: 'resolved', resolvedAt: new Date() },
+      );
+      await manager.update(
+        InboxEventModel,
+        {
+          producer: 'product_srv',
+          aggregateType: 'brand',
+          aggregateId: payload.code,
+          aggregateVersion: LessThanOrEqual(payload.version),
+          status: 'parked',
+        },
+        { status: 'ignored', processedAt: new Date() },
+      );
+    });
+  }
+
+  private displayProperties(fields: CatalogField[]): CatalogField[] {
+    return fields
+      .filter((field) => field.values.length > 0)
+      .map((field) => ({
+        ...field,
+        property: {
+          ...field.property,
+          options: field.property.options.filter((option) =>
+            field.values.some((value) => value.valueOptionCode === option.code),
+          ),
+        },
+      }));
+  }
+
+  private async replaceImages(manager: EntityManager, payload: ProductSnapshotPayloadDto): Promise<void> {
+    const variants = payload.variants.filter((variant) => variant.images !== undefined);
+    if (variants.length === 0) return;
+    await manager.delete(VariantSnapshotImageModel, { variantUuid: In(variants.map((variant) => variant.uuid)) });
+    const images = variants.flatMap((variant) =>
+      variant.images!.map((image) => ({ ...image, variantUuid: variant.uuid })),
+    );
+    if (images.length > 0) await manager.insert(VariantSnapshotImageModel, images);
   }
 
   private async checkVersion(

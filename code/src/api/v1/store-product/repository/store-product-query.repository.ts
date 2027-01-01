@@ -9,6 +9,7 @@ import { StoreProductModel } from '../model/store-product.model';
 import { StoreOfferModel } from '../model/store-offer.model';
 import { ShopSnapshotModel } from '../model/shop-snapshot.model';
 import { ProductSnapshotModel } from '../model/product-snapshot.model';
+import { BrandSnapshotModel } from '../model/brand-snapshot.model';
 import { VariantSnapshotModel } from '../model/variant-snapshot.model';
 import { PriceHistoryModel } from '../model/price-history.model';
 import { StoreProductStatus } from '../enum/store-product-status.enum';
@@ -38,23 +39,19 @@ export class StoreProductQueryRepository {
     );
     return { offerCount: Number(row.offer_count), shopCount: Number(row.shop_count) };
   }
+
   async getAll(query: Partial<GetAllStoreProductsCommand>) {
-    const page = await this.readPage(this.applyFilters(this.buildStoreProductQuery(), query), query, 'storeProduct');
+    const page = await this.readPage(
+      this.applyFilters(this.buildAdminStoreProductQuery(), query),
+      query,
+      'storeProduct',
+    );
     await this.loadPrices(page.items, this.dataSource.manager);
     return { items: page.items.map((row) => this.toEntity(row)), meta: page.meta };
   }
 
-  async getByUuid(
-    uuid: string,
-    query: Partial<GetAllStoreProductsCommand> = {},
-    manager: EntityManager = this.dataSource.manager,
-  ): Promise<StoreProductEntity> {
-    const row = await this.applyFilters(this.buildStoreProductQuery(manager), query)
-      .andWhere('storeProduct.uuid = :uuid', { uuid })
-      .getOne();
-    if (!row) throw new NotFoundException('Store product not found');
-    await this.loadPrices([row], manager);
-    return this.toEntity(row);
+  getByUuid(uuid: string, manager: EntityManager = this.dataSource.manager): Promise<StoreProductEntity> {
+    return this.getSnapshot(uuid, manager);
   }
 
   async getByRecordUuid(recordUuid: string): Promise<StoreProductEntity> {
@@ -72,9 +69,7 @@ export class StoreProductQueryRepository {
   }
 
   async getSnapshot(uuid: string, manager: EntityManager = this.dataSource.manager): Promise<StoreProductEntity> {
-    const row = await this.buildStoreProductQuery(manager, true)
-      .andWhere('storeProduct.uuid = :uuid', { uuid })
-      .getOne();
+    const row = await this.buildSnapshotQuery(manager).andWhere('storeProduct.uuid = :uuid', { uuid }).getOne();
     if (!row) throw new NotFoundException('Store product not found');
     await this.loadPrices([row], manager);
     return this.toEntity(row);
@@ -82,7 +77,7 @@ export class StoreProductQueryRepository {
 
   async getSnapshots(query: Pick<GetAllStoreProductsCommand, 'limit' | 'nextToken'>) {
     const page = await this.readPage(
-      this.buildStoreProductQuery(this.dataSource.manager, true),
+      this.buildSnapshotQuery(this.dataSource.manager),
       query,
       'storeProduct',
       'store.product.snapshots',
@@ -92,19 +87,61 @@ export class StoreProductQueryRepository {
   }
 
   async getOffers(query: Partial<GetAllStoreProductsCommand> = {}) {
-    const page = await this.readPage(this.applyFilters(this.buildStoreOfferQuery(), query), query, 'offer');
+    const builder = this.buildStoreOfferQuery()
+      .leftJoinAndSelect(
+        'variantSnapshot.images',
+        'variantImages',
+        `"variantImages"."image_uuid" IN (
+          SELECT image.image_uuid FROM variant_snapshot_image image
+          WHERE image.variant_uuid = "variantSnapshot"."variant_uuid"
+          ORDER BY image.sort_order ASC, image.image_uuid ASC LIMIT 8
+        )`,
+      )
+      .addOrderBy('variantImages.sortOrder', 'ASC')
+      .addOrderBy('variantImages.imageUuid', 'ASC');
+    const { search, ...filters } = query;
+    if (search) {
+      const records = builder
+        .subQuery()
+        .select('1')
+        .from(AccountingRecordModel, 'searchedRecord')
+        .innerJoin('searchedRecord.inventory', 'searchedInventory')
+        .where('searchedRecord.offerUuid = offer.uuid')
+        .andWhere('searchedRecord.search_vector @@ store_search_query(:search)')
+        .andWhere('(searchedInventory.quantity - searchedInventory.reserved) > 0');
+      this.applyInventoryFilters(records, query, 'searchedInventory');
+      builder.andWhere(`EXISTS ${records.getQuery()}`, { search });
+    }
+    const page = await this.readPage(this.applyFilters(builder, filters), query, 'offer');
+
     return { items: page.items.map((row) => this.toOfferEntity(row)), meta: page.meta };
   }
 
-  async getOffer(uuid: string, query: Partial<GetAllStoreProductsCommand> = {}): Promise<StorefrontOfferDetailEntity> {
-    const row = await this.applyFilters(this.buildStoreOfferQuery(), query)
+  async getOffer(uuid: string): Promise<StorefrontOfferDetailEntity> {
+    const row = await this.buildStoreOfferQuery()
+      .leftJoinAndSelect('variantSnapshot.images', 'variantImages')
+      .addOrderBy('variantImages.sortOrder', 'ASC')
+      .addOrderBy('variantImages.imageUuid', 'ASC')
       .andWhere('offer.uuid = :uuid', { uuid })
       .getOne();
     if (!row) throw new NotFoundException('Store variant association not found');
-    const siblings = await this.applyFilters(this.buildStoreOfferQuery(), query)
-      .andWhere('offer.storeProductUuid = :uuid', { uuid: row.storeProductUuid })
+
+    const siblings = await this.buildStoreOfferQuery()
+      .andWhere('offer.storeProductUuid = :storeProductUuid', { storeProductUuid: row.storeProductUuid })
+      .andWhere('offer.uuid <> :uuid', { uuid })
+      .leftJoinAndSelect(
+        'variantSnapshot.images',
+        'variantImages',
+        `"variantImages"."image_uuid" = (
+          SELECT image.image_uuid FROM variant_snapshot_image image
+          WHERE image.variant_uuid = "variantSnapshot"."variant_uuid"
+          ORDER BY image.sort_order ASC, image.image_uuid ASC LIMIT 1
+        )`,
+      )
       .addOrderBy('offer.createdAt', 'ASC')
+      .addOrderBy('offer.uuid', 'ASC')
       .getMany();
+
     return plainToInstance(
       StorefrontOfferDetailEntity,
       {
@@ -237,8 +274,8 @@ export class StoreProductQueryRepository {
     );
   }
 
-  private buildStoreProductQuery(manager: EntityManager = this.dataSource.manager, snapshot = false) {
-    const catalogVariant = manager
+  private buildAdminStoreProductQuery() {
+    const catalogVariant = this.dataSource.manager
       .createQueryBuilder()
       .subQuery()
       .select('1')
@@ -246,8 +283,27 @@ export class StoreProductQueryRepository {
       .where('catalogVariant.productUuid = offer.productUuid')
       .andWhere('catalogVariant.variantUuid = offer.variantUuid')
       .andWhere('catalogVariant.status != :archivedCatalogStatus');
+    const builder = this.buildStoreProductQuery(this.dataSource.manager)
+      .leftJoinAndSelect(
+        'storeProduct.offers',
+        'offer',
+        `offer.status != :archivedOfferStatus AND EXISTS ${catalogVariant.getQuery()}`,
+        { archivedOfferStatus: StoreOfferStatus.ARCHIVED, archivedCatalogStatus: 'archived' },
+      )
+      .andWhere('storeProduct.status != :archivedProductStatus', { archivedProductStatus: StoreProductStatus.ARCHIVED })
+      .andWhere('productSnapshot.status != :archivedCatalogStatus', { archivedCatalogStatus: 'archived' });
 
-    const builder = manager
+    return this.joinStoreProductRecords(builder);
+  }
+
+  private buildSnapshotQuery(manager: EntityManager) {
+    const builder = this.buildStoreProductQuery(manager).leftJoinAndSelect('storeProduct.offers', 'offer');
+
+    return this.joinStoreProductRecords(builder);
+  }
+
+  private buildStoreProductQuery(manager: EntityManager) {
+    return manager
       .createQueryBuilder(StoreProductModel, 'storeProduct')
       .leftJoinAndMapOne(
         'storeProduct.shopSnapshot',
@@ -261,17 +317,22 @@ export class StoreProductQueryRepository {
         'productSnapshot',
         'productSnapshot.productUuid = storeProduct.productUuid',
       )
-      .leftJoinAndSelect('storeProduct.categoryLinks', 'categoryLinks')
-      .leftJoinAndSelect(
-        'storeProduct.offers',
-        'offer',
-        snapshot ? undefined : `offer.status != :archivedOfferStatus AND EXISTS ${catalogVariant.getQuery()}`,
-        {
-          archivedOfferStatus: StoreOfferStatus.ARCHIVED,
-          archivedCatalogStatus: 'archived',
-        },
+      .leftJoinAndMapOne(
+        'productSnapshot.brand',
+        BrandSnapshotModel,
+        'brandSnapshot',
+        'brandSnapshot.code = productSnapshot.brandCode',
       )
+      .leftJoinAndSelect('brandSnapshot.image', 'brandImage')
+      .leftJoinAndSelect('storeProduct.categoryLinks', 'categoryLinks');
+  }
+
+  private joinStoreProductRecords(builder: SelectQueryBuilder<StoreProductModel>) {
+    return builder
       .leftJoinAndSelect('offer.variantSnapshot', 'variantSnapshot')
+      .leftJoinAndSelect('variantSnapshot.images', 'variantImages')
+      .addOrderBy('variantImages.sortOrder', 'ASC')
+      .addOrderBy('variantImages.imageUuid', 'ASC')
       .leftJoinAndSelect('offer.records', 'records')
       .leftJoinAndMapOne(
         'records.currentPrice',
@@ -286,27 +347,30 @@ export class StoreProductQueryRepository {
       .addOrderBy('records.order', 'ASC')
       .addOrderBy('clarifications.position', 'ASC')
       .addOrderBy('offer.createdAt', 'ASC');
-    if (!snapshot)
-      builder
-        .andWhere('storeProduct.status != :archivedProductStatus', {
-          archivedProductStatus: StoreProductStatus.ARCHIVED,
-        })
-        .andWhere('productSnapshot.status != :archivedCatalogStatus', { archivedCatalogStatus: 'archived' });
-    return builder;
   }
 
   private buildStoreOfferQuery(manager: EntityManager = this.dataSource.manager) {
     return manager
       .createQueryBuilder(StoreOfferModel, 'offer')
       .innerJoinAndSelect('offer.storeProduct', 'storeProduct')
-      .andWhere('storeProduct.status != :archivedProductStatus', { archivedProductStatus: StoreProductStatus.ARCHIVED })
-      .andWhere('offer.status != :archivedOfferStatus', { archivedOfferStatus: StoreOfferStatus.ARCHIVED })
+      .andWhere('storeProduct.status = :activeProductStatus', { activeProductStatus: StoreProductStatus.ACTIVE })
+      .andWhere('offer.status = :activeOfferStatus', { activeOfferStatus: StoreOfferStatus.ACTIVE })
+      .andWhere('storeProduct.showing = true')
+      .andWhere('offer.showing = true')
+      .andWhere('(inventory.quantity - inventory.reserved) > 0')
       .leftJoinAndMapOne(
         'offer.productSnapshot',
         ProductSnapshotModel,
         'productSnapshot',
         'productSnapshot.productUuid = offer.productUuid',
       )
+      .leftJoinAndMapOne(
+        'productSnapshot.brand',
+        BrandSnapshotModel,
+        'brandSnapshot',
+        'brandSnapshot.code = productSnapshot.brandCode',
+      )
+      .leftJoinAndSelect('brandSnapshot.image', 'brandImage')
       .leftJoinAndSelect('offer.variantSnapshot', 'variantSnapshot')
       .andWhere('productSnapshot.status != :archivedCatalogStatus', { archivedCatalogStatus: 'archived' })
       .andWhere('variantSnapshot.status != :archivedCatalogStatus')

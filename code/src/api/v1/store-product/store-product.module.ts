@@ -6,7 +6,9 @@ import { InventoryRepository } from './repository/inventory.repository';
 import { StoreProductQueryRepository } from './repository/store-product-query.repository';
 import { StoreOfferRepository } from './repository/store-offer.repository';
 import { AccountingRecordRepository } from './repository/accounting-record.repository';
+import { BrandSnapshotRepository } from './repository/brand-snapshot.repository';
 import { CatalogSyncService } from './service/catalog-sync.service';
+import { ShopSyncService } from './service/shop-sync.service';
 import { Module } from '@nestjs/common';
 import { CatalogArchiveRepository } from './repository/catalog-archive.repository';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -29,6 +31,9 @@ import { SnapshotEventService } from './service/snapshot-event.service';
 import { StoreProductService } from './service/store-product.service';
 import { StoreOfferModel } from './model/store-offer.model';
 import { SyncIssueModel } from './model/sync-issue.model';
+import { BrandSnapshotModel } from './model/brand-snapshot.model';
+import { BrandSnapshotImageModel } from './model/brand-snapshot-image.model';
+import { VariantSnapshotImageModel } from './model/variant-snapshot-image.model';
 import { VariantSnapshotModel } from './model/variant-snapshot.model';
 
 @Module({
@@ -42,13 +47,22 @@ import { VariantSnapshotModel } from './model/variant-snapshot.model';
       AccountingRecordModel,
       RecordClarificationModel,
     ]),
-    TypeOrmModule.forFeature([ShopSnapshotModel, ProductSnapshotModel, VariantSnapshotModel]),
+    TypeOrmModule.forFeature([
+      ShopSnapshotModel,
+      ProductSnapshotModel,
+      VariantSnapshotModel,
+      VariantSnapshotImageModel,
+      BrandSnapshotModel,
+      BrandSnapshotImageModel,
+    ]),
     TypeOrmModule.forFeature([OutboxEventModel, InboxEventModel, SyncIssueModel, CommandRequestModel]),
   ],
   controllers: [StoreProductController, SnapshotEventController],
   providers: [
     CatalogArchiveRepository,
+    BrandSnapshotRepository,
     CatalogSyncService,
+    ShopSyncService,
     CommandFactory,
     StoreEventRepository,
     CommandRequestRepository,

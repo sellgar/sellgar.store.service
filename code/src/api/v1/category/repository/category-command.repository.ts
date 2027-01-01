@@ -151,10 +151,8 @@ export class CategoryCommandRepository {
 
   private async complete(manager: EntityManager, uuid: string, eventType: string): Promise<CategoryEntity> {
     const category = await manager.findOneByOrFail(CategoryModel, { uuid });
-    category.images = await manager.find(CategoryImageModel, {
-      where: { categoryUuid: uuid },
-      order: { sortOrder: 'ASC', imageUuid: 'ASC' },
-    });
+    category.image = await manager.findOne(CategoryImageModel, { where: { categoryUuid: category.uuid } });
+    category.images = category.image ? [category.image] : [];
     const entity = plainToInstance(
       CategoryEntity,
       { ...category, createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() },

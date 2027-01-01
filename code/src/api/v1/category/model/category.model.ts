@@ -7,12 +7,13 @@ import {
   Index,
   JoinColumn,
   ManyToOne,
+  OneToOne,
   PrimaryColumn,
   Unique,
   UpdateDateColumn,
 } from 'typeorm';
 
-import type { CategoryImageModel } from './category-image.model';
+import { CategoryImageModel } from './category-image.model';
 import { ShopSnapshotModel } from '../../store-product/model/shop-snapshot.model';
 
 @Entity('category')
@@ -28,6 +29,9 @@ import { ShopSnapshotModel } from '../../store-product/model/shop-snapshot.model
 @Check('category_sort_order_ck', 'sort_order >= 0')
 @Check('category_parent_ck', 'parent_uuid IS NULL OR parent_uuid <> uuid')
 export class CategoryModel {
+  @OneToOne(() => CategoryImageModel, (image) => image.category)
+  image?: CategoryImageModel | null;
+
   images?: CategoryImageModel[];
 
   @Generated('uuid')

@@ -1,3 +1,4 @@
+import { BrandSnapshotRepository } from '../repository/brand-snapshot.repository';
 import 'reflect-metadata';
 
 import { plainToInstance } from 'class-transformer';
@@ -29,6 +30,7 @@ describe(SnapshotEventService.name, () => {
   const service = new SnapshotEventService(
     dataSource as unknown as DataSource,
     archives as unknown as CatalogArchiveRepository,
+    new BrandSnapshotRepository(),
   );
 
   const event = plainToInstance(IntegrationEventDto, {

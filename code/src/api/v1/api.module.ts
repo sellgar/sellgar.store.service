@@ -36,6 +36,27 @@ import { STORE_OUTBOX_OPTIONS } from '../../integration/outbox/store-outbox.opti
           }),
         },
         {
+          name: 'SHOP_COMMAND_SERVICE',
+          imports: [ConfigModule],
+          inject: [ConfigService],
+          useFactory: (config: ConfigService) => ({
+            transport: Transport.RMQ,
+            options: {
+              urls: [
+                {
+                  port: Number(config.get('AMQP_PORT')),
+                  hostname: config.get('AMQP_HOSTNAME'),
+                  username: config.get('AMQP_USERNAME'),
+                  password: config.get('AMQP_PASSWORD'),
+                },
+              ],
+              queue: config.getOrThrow('SHOP_COMMAND_QUEUE'),
+              queueOptions: { durable: true },
+              persistent: true,
+            },
+          }),
+        },
+        {
           name: STORE_OUTBOX_OPTIONS.eventClientToken,
           imports: [ConfigModule],
           inject: [ConfigService],

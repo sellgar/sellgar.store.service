@@ -1,3 +1,4 @@
+import { BrandSnapshotRepository } from '../src/api/v1/store-product/repository/brand-snapshot.repository';
 import 'reflect-metadata';
 import { catalogArchives } from './catalog-archives.fixture';
 
@@ -100,7 +101,7 @@ describe('Accounting records in PostgreSQL', () => {
       new InventoryRepository(commands, events),
       new CommandFactory(),
     );
-    snapshots = new SnapshotEventService(source, catalogArchives(source));
+    snapshots = new SnapshotEventService(source, catalogArchives(source), new BrandSnapshotRepository());
     await source.query(`INSERT INTO currency(code,value) VALUES ('RUB','Российский рубль')`);
     await source.query(`INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Магазин')`, [shopUuid]);
     await snapshots.apply(event(productUuid, 1));
@@ -148,6 +149,10 @@ describe('Accounting records in PostgreSQL', () => {
       products.push({ uuid: created.uuid, name });
       offers.push(...created.offers.map(({ uuid }) => ({ uuid, name })));
     }
+    await source.query(
+      'UPDATE record_inventory SET quantity=10 WHERE record_uuid IN (SELECT r.uuid FROM accounting_record r JOIN store_offer o ON o.uuid=r.offer_uuid JOIN store_product p ON p.uuid=o.store_product_uuid WHERE p.shop_uuid=$1)',
+      [nameShopUuid],
+    );
     for (const sortDirection of ['asc', 'desc'] as const) {
       const query = { shopUuid: nameShopUuid, sortBy: 'name' as const, sortDirection, limit: 1 };
       for (const [read, rows] of [
@@ -223,6 +228,10 @@ describe('Accounting records in PostgreSQL', () => {
     );
     await source.query('DELETE FROM price_history WHERE record_uuid=$1', [noPrice.offers[0].records[0].uuid]);
     await source.query("UPDATE store_product SET status='archived' WHERE uuid=$1", [archived.uuid]);
+    await source.query(
+      'UPDATE record_inventory SET quantity=10 WHERE record_uuid IN (SELECT r.uuid FROM accounting_record r JOIN store_offer o ON o.uuid=r.offer_uuid JOIN store_product p ON p.uuid=o.store_product_uuid WHERE p.shop_uuid=$1)',
+      [priceShopUuid],
+    );
     const products = [wide, middle, same, free, decimal, noPrice];
     const expected = (sortDirection: 'asc' | 'desc', offers: boolean) => {
       const key = (product: StoreProductEntity) => (offers ? product.offers[0].uuid : product.uuid);
@@ -527,8 +536,10 @@ describe('Accounting records in PostgreSQL', () => {
     expect(updated.prices![1].endsAt).not.toBeNull();
     expect(updated.inventory).toEqual(large.inventory);
     expect((await service.update(command)).version).toBe(product.version);
-    expect((await service.getOffer(offer.uuid)).offer.priceRange).toMatchObject({ min: '125.50', max: '200.00' });
-    expect((await service.getOffer(offer.uuid, { availableMin: 1 })).offer.priceRange).toMatchObject({
+    expect(
+      (await service.getByUuid(product.uuid)).offers.find((item) => item.uuid === offer.uuid)!.priceRange,
+    ).toMatchObject({ min: '125.50', max: '200.00' });
+    expect((await service.getOffer(offer.uuid)).offer.priceRange).toMatchObject({
       min: '125.50',
       max: '125.50',
     });
@@ -600,7 +611,7 @@ describe('Accounting records in PostgreSQL', () => {
       expect(record.article).toBe(previous.article);
       expect(record.inventory).toEqual(previous.inventory);
     }
-    const detail = await service.getOffer(offer.uuid, { availableMin: 1 });
+    const detail = await service.getOffer(offer.uuid);
     const list = await service.getOffers({ availableMin: 1 });
     expect(detail.offer.records.map((record) => record.uuid)).toEqual(expected);
     expect(list.items.find((item) => item.uuid === offer.uuid).records.map((record) => record.uuid)).toEqual(expected);
@@ -837,7 +848,7 @@ describe('Accounting records in PostgreSQL', () => {
     await source.query('UPDATE record_inventory SET quantity=5, reserved=1 WHERE record_uuid=$1', [available.uuid]);
     await source.query('UPDATE record_inventory SET quantity=5, reserved=5 WHERE record_uuid=$1', [reserved.uuid]);
 
-    const details = await service.getOffer(offer.uuid, { availableMin: 1 });
+    const details = await service.getOffer(offer.uuid);
     expect(details.offer.records.map((record) => record.article)).toEqual(['AVAILABLE']);
     expect(details.offer.records[0].inventory.available).toBe(4);
     expect(
@@ -850,7 +861,7 @@ describe('Accounting records in PostgreSQL', () => {
     expect((await service.getByUuid(created.uuid)).offers[0].records).toHaveLength(3);
 
     await source.query('UPDATE record_inventory SET reserved=quantity WHERE record_uuid=$1', [available.uuid]);
-    await expect(service.getOffer(offer.uuid, { availableMin: 1 })).rejects.toThrow('not found');
+    await expect(service.getOffer(offer.uuid)).rejects.toThrow('not found');
     expect((await service.getOffers({ availableMin: 1 })).items.some((item) => item.uuid === offer.uuid)).toBe(false);
     expect((await service.getByUuid(created.uuid)).offers[0].records).toHaveLength(3);
   });
@@ -933,10 +944,9 @@ describe('Accounting records in PostgreSQL', () => {
     expect(result.items[0].offers[0].records.map((record) => record.article)).toEqual([
       `FILTER-HELD-${fixture.suffix}`,
     ]);
-    const detail = await service.getByUuid(fixture.uuid, query);
-    expect(detail.offers[0].records.map((record) => record.uuid)).toEqual(
-      result.items[0].offers[0].records.map((record) => record.uuid),
-    );
+    const detail = await service.getByUuid(fixture.uuid);
+    expect(detail.offers).toHaveLength(2);
+    expect(detail.offers.flatMap((offer) => offer.records)).toHaveLength(4);
     const ranges = await service.getAll({
       productUuid: fixture.productUuid,
       quantityMin: 3,
@@ -954,7 +964,7 @@ describe('Accounting records in PostgreSQL', () => {
     ).toEqual([`FILTER-LIVE-${fixture.suffix}`, `FILTER-LOW-${fixture.suffix}`].sort());
     expect((await service.getAll({ productUuid: fixture.productUuid, productShowing: true })).items).toEqual([]);
     expect((await service.getByUuid(fixture.uuid)).offers.flatMap((offer) => offer.records)).toHaveLength(4);
-    expect((await service.getOffers({ productUuid: fixture.productUuid })).items).toHaveLength(2);
+    expect((await service.getOffers({ productUuid: fixture.productUuid })).items).toEqual([]);
   });
 
   it('requires variant and inventory conditions to match the same branch and record', async () => {
@@ -972,21 +982,19 @@ describe('Accounting records in PostgreSQL', () => {
         })
       ).items,
     ).toEqual([]);
-    await expect(service.getByUuid(fixture.uuid, { productShowing: true })).rejects.toThrow('not found');
+    expect((await service.getByUuid(fixture.uuid)).showing).toBe(false);
     const offers = await service.getOffers({
       productUuid: fixture.productUuid,
       variantShowing: false,
       availableMin: 1,
     });
-    expect(offers.items.length).toBe(1);
-    const detail = await service.getOffer(offers.items[0].uuid, { variantShowing: false, availableMin: 1 });
-    expect(detail.offer.records.map((record) => record.article)).toEqual([`FILTER-LOW-${fixture.suffix}`]);
-    expect(detail.siblingOffers).toHaveLength(1);
+    expect(offers.items).toEqual([]);
+    await expect(service.getOffer(fixture.offers[0].uuid)).rejects.toMatchObject({ status: 404 });
   });
 
   it('excludes archived offers even when explicitly requested and retains disabled products', async () => {
     const fixture = await createFilterFixture();
-    await source.query("UPDATE store_product SET status='disabled' WHERE uuid=$1", [fixture.uuid]);
+    await source.query("UPDATE store_product SET status='disabled',showing=true WHERE uuid=$1", [fixture.uuid]);
     await source.query("UPDATE store_offer SET status='archived' WHERE store_product_uuid=$1 AND showing=false", [
       fixture.uuid,
     ]);
@@ -1002,11 +1010,10 @@ describe('Accounting records in PostgreSQL', () => {
     const ordinary = (await service.getAll({ productUuid: fixture.productUuid })).items[0];
     expect(ordinary.status).toBe('disabled');
     expect(ordinary.offers).toHaveLength(1);
-    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(1);
+    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
     const archived = fixture.offers.find((offer) => !offer.showing)!;
     await expect(service.getOffer(archived.uuid)).rejects.toMatchObject({ status: 404 });
-    const detail = await service.getOffer(ordinary.offers[0].uuid);
-    expect(detail.siblingOffers.map((offer) => offer.uuid)).toEqual([ordinary.offers[0].uuid]);
+    await expect(service.getOffer(ordinary.offers[0].uuid)).rejects.toMatchObject({ status: 404 });
     expect((await service.getOffers({ productUuid: fixture.productUuid, limit: 1 })).meta.nextToken).toBeNull();
     expect((await service.getAll({ search: `FILTER-LOW-${fixture.suffix}` })).items).toEqual([]);
     expect((await service.getSnapshot(fixture.uuid)).offers).toHaveLength(2);
@@ -1014,12 +1021,14 @@ describe('Accounting records in PostgreSQL', () => {
     const empty = (await service.getAll({ productUuid: fixture.productUuid })).items[0];
     expect(empty.status).toBe(StoreProductStatus.DISABLED);
     expect(empty.offers).toEqual([]);
-    expect((await service.getByUuid(fixture.uuid)).offers).toEqual([]);
+    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
     expect((await service.getOffers({ productUuid: fixture.productUuid })).items).toEqual([]);
   });
 
   it('excludes catalog-archived variants before pagination even when Store offers are still active', async () => {
     const fixture = await createFilterFixture();
+    await source.query('UPDATE store_product SET showing=true WHERE uuid=$1', [fixture.uuid]);
+    await source.query('UPDATE store_offer SET showing=true WHERE store_product_uuid=$1', [fixture.uuid]);
     const firstPage = await service.getOffers({ productUuid: fixture.productUuid, limit: 1 });
     const archived = firstPage.items[0];
     const remaining = fixture.offers.find((offer) => offer.uuid !== archived.uuid)!;
@@ -1029,9 +1038,13 @@ describe('Accounting records in PostgreSQL', () => {
     expect(page.items.map((offer) => offer.uuid)).toEqual([remaining.uuid]);
     expect(page.meta.nextToken).toBeNull();
     await expect(service.getOffer(archived.uuid)).rejects.toMatchObject({ status: 404 });
+    await source.query('UPDATE store_product SET showing=true WHERE uuid=$1', [fixture.uuid]);
+    await source.query('UPDATE store_offer SET showing=true WHERE uuid=$1', [remaining.uuid]);
     const detail = await service.getOffer(remaining.uuid);
-    expect(detail.siblingOffers.map((offer) => offer.uuid)).toEqual([remaining.uuid]);
-    expect((await service.getByUuid(fixture.uuid)).offers.map((offer) => offer.uuid)).toEqual([remaining.uuid]);
+    expect(detail.siblingOffers).toEqual([]);
+    expect((await service.getByUuid(fixture.uuid)).offers.map((offer) => offer.uuid).sort()).toEqual(
+      fixture.offers.map((offer) => offer.uuid).sort(),
+    );
     expect(
       (await service.getAll({ productUuid: fixture.productUuid })).items[0].offers.map((offer) => offer.uuid),
     ).toEqual([remaining.uuid]);
@@ -1041,12 +1054,14 @@ describe('Accounting records in PostgreSQL', () => {
     expect(snapshot.offers).toHaveLength(2);
     expect(snapshot.offers.every((offer) => offer.status === StoreOfferStatus.ACTIVE)).toBe(true);
     await source.query("UPDATE variant_snapshot SET status='archived' WHERE variant_uuid=$1", [remaining.variantUuid]);
-    expect((await service.getByUuid(fixture.uuid)).offers).toEqual([]);
+    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
     expect((await service.getOffers({ productUuid: fixture.productUuid })).items).toEqual([]);
   });
 
   it('excludes catalog-archived products while preserving disabled products and full synchronization snapshots', async () => {
     const fixture = await createFilterFixture();
+    await source.query('UPDATE store_product SET showing=true WHERE uuid=$1', [fixture.uuid]);
+    await source.query('UPDATE store_offer SET showing=true WHERE store_product_uuid=$1', [fixture.uuid]);
     await source.query("UPDATE product_snapshot SET status='disabled' WHERE product_uuid=$1", [fixture.productUuid]);
     await source.query("UPDATE variant_snapshot SET status='disabled' WHERE product_uuid=$1", [fixture.productUuid]);
     expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
@@ -1055,7 +1070,7 @@ describe('Accounting records in PostgreSQL', () => {
 
     expect((await service.getAll({ productUuid: fixture.productUuid })).items).toEqual([]);
     expect((await service.getOffers({ productUuid: fixture.productUuid })).items).toEqual([]);
-    await expect(service.getByUuid(fixture.uuid)).rejects.toMatchObject({ status: 404 });
+    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
     await expect(service.getOffer(fixture.offers[0].uuid)).rejects.toMatchObject({ status: 404 });
     const snapshot = await service.getSnapshot(fixture.uuid);
     expect(snapshot.status).toBe(StoreProductStatus.ACTIVE);
@@ -1078,7 +1093,7 @@ describe('Accounting records in PostgreSQL', () => {
     expect((await service.getAll(query)).items).toEqual([]);
     expect((await service.getOffers(query)).items).toEqual([]);
     expect((await service.getAll({ ...query, productStatus: StoreProductStatus.ARCHIVED })).items).toEqual([]);
-    await expect(service.getByUuid(fixture.uuid)).rejects.toMatchObject({ status: 404 });
+    expect((await service.getByUuid(fixture.uuid)).offers).toHaveLength(2);
     for (const offer of fixture.offers)
       await expect(service.getOffer(offer.uuid)).rejects.toMatchObject({ status: 404 });
     expect((await service.getSnapshot(fixture.uuid)).offers).toHaveLength(2);
@@ -1115,6 +1130,7 @@ describe('Accounting records in PostgreSQL', () => {
     const found = await service.getAll({ ...query, search: article.toLowerCase() });
     expect(found.items[0].offers).toHaveLength(1);
     expect(found.items[0].offers[0].records).toHaveLength(2);
+    await source.query('UPDATE store_product SET showing=true WHERE uuid=$1', [fixture.uuid]);
     expect((await service.getOffers({ ...query, search: 'красн FILTER-LIVE' })).items).toHaveLength(1);
     expect(
       (await service.getAll({ ...query, search: `FILTER-HELD-${fixture.suffix}`, availableMin: 1 })).items,
@@ -1216,7 +1232,7 @@ describe('Accounting records in PostgreSQL', () => {
       const current = await service.getSnapshot(uuid);
       expect(current.status).toBe(StoreProductStatus.ACTIVE);
       expect(current.offers.find((offer) => offer.variantUuid === target)!.status).toBe(StoreOfferStatus.ARCHIVED);
-      expect((await service.getByUuid(uuid)).offers).toHaveLength(1);
+      expect((await service.getByUuid(uuid)).offers).toHaveLength(2);
     }
     const after = await service.getSnapshot(fixture.uuid);
     expect(after.offers.map((offer) => offer.records)).toEqual(before.offers.map((offer) => offer.records));
@@ -1230,7 +1246,7 @@ describe('Accounting records in PostgreSQL', () => {
       const archived = await service.getSnapshot(uuid);
       expect(archived.status).toBe(StoreProductStatus.ARCHIVED);
       expect(archived.offers.every((offer) => offer.status === StoreOfferStatus.ARCHIVED)).toBe(true);
-      await expect(service.getByUuid(uuid)).rejects.toMatchObject({ status: 404 });
+      expect((await service.getByUuid(uuid)).status).toBe(StoreProductStatus.ARCHIVED);
     }
     expect((await service.getSnapshot(fixture.uuid)).offers.map((offer) => offer.records)).toEqual(
       before.offers.map((offer) => offer.records),
