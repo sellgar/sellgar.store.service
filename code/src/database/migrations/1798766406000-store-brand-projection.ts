@@ -12,6 +12,30 @@ export class StoreBrandProjection1798766406000 implements MigrationInterface {
     await runner.query(`INSERT INTO brand_snapshot(code,source_version,name,description)
       SELECT DISTINCT ON (brand_code) brand_code,0,brand->>'name',brand->>'description'
       FROM product_snapshot WHERE brand_code IS NOT NULL AND brand->>'name' IS NOT NULL ORDER BY brand_code,source_version DESC`);
+    // Older Store snapshots contain only the brand code. Seed their names from Product's cutover export.
+    if (process.env.STORE_BRAND_MANIFEST_JSON) {
+      const manifest: unknown = JSON.parse(process.env.STORE_BRAND_MANIFEST_JSON);
+      if (
+        !manifest ||
+        typeof manifest !== 'object' ||
+        !('version' in manifest) ||
+        manifest.version !== 1 ||
+        !('brands' in manifest) ||
+        !Array.isArray(manifest.brands)
+      ) {
+        throw new Error('Invalid Store brand migration manifest');
+      }
+      await runner.query(
+        `INSERT INTO brand_snapshot(code,source_version,name,description)
+        SELECT code,0,name,description FROM jsonb_to_recordset($1::jsonb)
+        AS brand(code varchar(256),name varchar(256),description text)
+        ON CONFLICT(code) DO NOTHING`,
+        [JSON.stringify(manifest.brands)],
+      );
+    }
+    const missingBrands = await runner.query(`SELECT DISTINCT p.brand_code FROM product_snapshot p
+      LEFT JOIN brand_snapshot b ON b.code=p.brand_code WHERE p.brand_code IS NOT NULL AND b.code IS NULL`);
+    if (missingBrands.length) throw new Error('Store brand manifest does not cover existing brand references');
     await runner.query(
       'ALTER TABLE product_snapshot DROP COLUMN brand, ADD CONSTRAINT product_snapshot_brand_fk FOREIGN KEY(brand_code) REFERENCES brand_snapshot(code) ON DELETE RESTRICT',
     );

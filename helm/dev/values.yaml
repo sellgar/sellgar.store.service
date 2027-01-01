@@ -14,3 +14,27 @@ environmentFile:
     PRODUCT_COMMAND_QUEUE=product.commands
     SHOP_COMMAND_QUEUE=shop_srv.command.queue
     OUTBOX_PUBLISH_INTERVAL_MS=250
+migration:
+  env:
+    FILE_LOCATION_MANIFEST:
+      value: /tmp/file-locations.json
+    FILE_LOCATION_MANIFEST_JSON:
+      valueFrom:
+        secretKeyRef:
+          name: file-location-migration
+          key: manifest.json
+          optional: true
+    STORE_BRAND_MANIFEST_JSON:
+      valueFrom:
+        secretKeyRef:
+          name: store-brand-migration
+          key: manifest.json
+          optional: true
+  command:
+  - /bin/sh
+  - -ec
+  args:
+  - 'node -e ''require("node:fs").writeFileSync(process.env.FILE_LOCATION_MANIFEST, process.env.FILE_LOCATION_MANIFEST_JSON
+    || JSON.stringify({version:1,files:[]}), {mode:0o600})''
+
+    exec node --env-file=.env node_modules/typeorm/cli.js -d dist/database/data-source.js migration:run'
