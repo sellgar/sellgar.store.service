@@ -161,9 +161,10 @@ describe('Order inventory reservations in PostgreSQL', () => {
       quantity_delta: 0,
       reserved_delta: 3,
     });
-    const [event] = await source.query('SELECT schema_version,payload FROM outbox_event WHERE aggregate_uuid=$1', [
-      command.reservationUuid,
-    ]);
+    const [event] = await source.query(
+      `SELECT schema_version,payload FROM outbox_event WHERE event_type LIKE 'store.reservation.%' AND payload->>'uuid'=$1::text`,
+      [command.reservationUuid],
+    );
     expect(event.schema_version).toBe(1);
     expect(event.payload.status).toBe('active');
     expect((await service.get(command)).items).toEqual(result.items);
@@ -178,9 +179,10 @@ describe('Order inventory reservations in PostgreSQL', () => {
     expect(results[0]).toEqual(results[1]);
     await service.reserve({ ...command, commandId: randomUUID() });
     for (const item of command.items) expect(await stock(item.recordUuid)).toMatchObject({ reserved: 1, version: 2 });
-    const [{ count }] = await source.query('SELECT count(*)::int AS count FROM outbox_event WHERE aggregate_uuid=$1', [
-      command.reservationUuid,
-    ]);
+    const [{ count }] = await source.query(
+      `SELECT count(*)::int AS count FROM outbox_event WHERE event_type LIKE 'store.reservation.%' AND payload->>'uuid'=$1::text`,
+      [command.reservationUuid],
+    );
     expect(count).toBe(1);
   });
 
@@ -477,9 +479,10 @@ describe('Order inventory reservations in PostgreSQL', () => {
       'SELECT count(*)::int AS count FROM inventory_movement WHERE source_uuid=$1',
       [command.orderUuid],
     );
-    const [outbox] = await source.query('SELECT count(*)::int AS count FROM outbox_event WHERE aggregate_uuid=$1', [
-      command.reservationUuid,
-    ]);
+    const [outbox] = await source.query(
+      `SELECT count(*)::int AS count FROM outbox_event WHERE event_type LIKE 'store.reservation.%' AND payload->>'uuid'=$1::text`,
+      [command.reservationUuid],
+    );
     expect(movements.count).toBe(1);
     expect(outbox.count).toBe(1);
     await service.adjust({ ...command, commandId: randomUUID(), items: [{ ...command.items[0], quantity: 1 }] });

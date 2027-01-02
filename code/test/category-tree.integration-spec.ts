@@ -142,10 +142,10 @@ describe('Category trees in PostgreSQL', () => {
     expect(replay.uuid).toBe(first.uuid);
     expect(first).toMatchObject({ name: 'Новая категория', parentUuid: null, version: 1, shopUuid });
     const events = await source.query(
-      'SELECT event_type, aggregate_version FROM outbox_event WHERE aggregate_uuid = $1',
+      `SELECT event_type, (payload->>'version')::int AS version FROM outbox_event WHERE payload->>'uuid' = $1::text`,
       [first.uuid],
     );
-    expect(events).toEqual([{ event_type: 'store.category.created', aggregate_version: 1 }]);
+    expect(events).toEqual([{ event_type: 'store.category.created', version: 1 }]);
     await expect(service.create({ ...input, name: 'Другой запрос' })).rejects.toThrow('Command id was already used');
   });
 
@@ -217,7 +217,9 @@ describe('Category trees in PostgreSQL', () => {
       version: 1,
       parentUuid: null,
     });
-    const events = await source.query('SELECT uuid FROM outbox_event WHERE aggregate_uuid = $1', [category.uuid]);
+    const events = await source.query(`SELECT event_uuid FROM outbox_event WHERE payload->>'uuid' = $1::text`, [
+      category.uuid,
+    ]);
     expect(events).toHaveLength(1);
   });
 
@@ -378,7 +380,7 @@ describe('Category trees in PostgreSQL', () => {
     expect(removed.images).toEqual([]);
     expect(
       await source.query(
-        "SELECT uuid FROM outbox_event WHERE event_type='store.category.images.removed' AND aggregate_uuid=$1",
+        "SELECT event_uuid FROM outbox_event WHERE event_type='store.category.images.removed' AND payload->>'uuid'=$1::text",
         [category.uuid],
       ),
     ).toEqual([]);

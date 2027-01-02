@@ -17,9 +17,6 @@ import { CommandRequestModel } from '../api/v1/store-product/model/command-reque
 import { AccountingRecordModel } from '../api/v1/store-product/model/accounting-record.model';
 import { InventoryMovementModel } from '../api/v1/store-product/model/inventory-movement.model';
 import { PriceHistoryModel } from '../api/v1/store-product/model/price-history.model';
-import { OutboxEventModel } from '../api/v1/store-product/model/outbox-event.model';
-import { InboxEventModel } from '../api/v1/store-product/model/inbox-event.model';
-import { SyncIssueModel } from '../api/v1/store-product/model/sync-issue.model';
 import { ShopSnapshotModel } from '../api/v1/store-product/model/shop-snapshot.model';
 import { CurrencyModel } from '../api/v1/currency/currency.model';
 
@@ -54,9 +51,6 @@ export class StoreDatabaseOptions {
         AccountingRecordModel,
         InventoryMovementModel,
         PriceHistoryModel,
-        OutboxEventModel,
-        InboxEventModel,
-        SyncIssueModel,
         ShopSnapshotModel,
         CurrencyModel,
       ],

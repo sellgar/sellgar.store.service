@@ -2,6 +2,7 @@ import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
+import { InboxHandlerRegistry, InboxReceiver, InboxRmqServer } from '@sellgar/outbox';
 import { HealthService } from './health/health.service';
 import { AppModule } from './app.module';
 import { RpcHttpExceptionFilter } from './common/rpc-http-exception.filter';
@@ -32,22 +33,18 @@ async function bootstrap(): Promise<void> {
     },
     { inheritAppConfig: true },
   );
-  const events = app.connectMicroservice<MicroserviceOptions>(
-    {
-      transport: Transport.RMQ,
-      options: {
+  const events = app.connectMicroservice({
+    strategy: new InboxRmqServer(
+      {
         urls,
         persistent: true,
-        wildcards: true,
-        noAck: false,
         queue: config.getOrThrow('AMQP_STORE_SRV_EVENT_QUEUE'),
-        queueOptions: { durable: true },
         exchange: config.getOrThrow('AMQP_EVENTS_EXCHANGE'),
-        exchangeType: 'topic',
       },
-    },
-    { inheritAppConfig: true },
-  );
+      app.get(InboxReceiver),
+      app.get(InboxHandlerRegistry),
+    ),
+  });
   const health = app.get(HealthService);
   commands.status.subscribe((status) => {
     health.setConsumerConnected('commands', status === 'connected' || status === 'unblocked');

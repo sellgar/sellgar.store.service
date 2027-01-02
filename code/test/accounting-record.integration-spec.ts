@@ -24,7 +24,7 @@ import { StoreProductService } from '../src/api/v1/store-product/service/store-p
 import { CommandFactory } from '../src/api/v1/store-product/service/command/command.factory';
 import { SnapshotEventService } from '../src/api/v1/store-product/service/snapshot-event.service';
 import { ProductSnapshotPayloadDto } from '../src/api/v1/store-product/service/dto/product-snapshot-payload.dto';
-import { IntegrationEventDto } from '../src/api/v1/store-product/service/dto/integration-event.dto';
+import { applySnapshot } from './catalog-archives.fixture';
 import { StoreProductStatus } from '../src/api/v1/store-product/enum/store-product-status.enum';
 import { StoreOfferStatus } from '../src/api/v1/store-product/enum/store-offer-status.enum';
 import { StoreProductEntity } from '../src/api/v1/store-product/entity';
@@ -57,18 +57,15 @@ describe('Accounting records in PostgreSQL', () => {
       { uuid: variantUuid, name: 'Синяя', status },
       { uuid: secondVariantUuid, name: 'Зеленая', status: 'active' },
     ],
-  ) =>
-    plainToInstance(IntegrationEventDto, {
-      eventUuid: randomUUID(),
-      eventType: 'product.updated',
-      schemaVersion: 3,
-      producer: 'product_srv',
-      aggregateType: 'product',
-      aggregateId: uuid,
-      aggregateVersion: version,
-      occurredAt: new Date().toISOString(),
-      payload: { uuid, version, name: 'Майка', status, variants },
-    });
+  ) => ({
+    eventUuid: randomUUID(),
+    eventType: 'product.updated',
+    schemaVersion: 4,
+    producer: 'product_srv',
+
+    occurredAt: new Date().toISOString(),
+    payload: { uuid, version, name: 'Майка', status, variants },
+  });
   beforeAll(async () => {
     const control = await new DataSource({
       ...StoreDatabaseOptions.create(process.env),
@@ -104,7 +101,7 @@ describe('Accounting records in PostgreSQL', () => {
     snapshots = new SnapshotEventService(source, catalogArchives(source), new BrandSnapshotRepository());
     await source.query(`INSERT INTO currency(code,value) VALUES ('RUB','Российский рубль')`);
     await source.query(`INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Магазин')`, [shopUuid]);
-    await snapshots.apply(event(productUuid, 1));
+    await applySnapshot(snapshots, source, event(productUuid, 1));
   });
   afterAll(async () => {
     if (source?.isInitialized) {
@@ -130,7 +127,7 @@ describe('Accounting records in PostgreSQL', () => {
         { uuid: catalogVariantUuid, name: 'Вариант', status: 'active' },
       ]);
       message.payload.name = name;
-      await snapshots.apply(message);
+      await applySnapshot(snapshots, source, message);
       const created = await service.create({
         ...input(),
         productUuid: catalogUuid,
@@ -544,7 +541,7 @@ describe('Accounting records in PostgreSQL', () => {
       max: '125.50',
     });
     const [outbox] = await source.query(
-      'SELECT schema_version,payload FROM outbox_event WHERE aggregate_uuid=$1 AND aggregate_version=$2',
+      `SELECT schema_version,payload FROM outbox_event WHERE payload->>'uuid'=$1::text AND (payload->>'version')::bigint=$2`,
       [product.uuid, product.version],
     );
     expect(outbox.schema_version).toBe(3);
@@ -577,7 +574,7 @@ describe('Accounting records in PostgreSQL', () => {
     ]);
     expect(row.count).toBe(1);
     const [outbox] = await source.query(
-      "SELECT payload FROM outbox_event WHERE aggregate_type='record_inventory' AND aggregate_uuid=$1",
+      "SELECT payload FROM outbox_event WHERE event_type='store.inventory.updated' AND payload->>'uuid'=$1::text",
       [first.uuid],
     );
     expect(outbox.payload.recordUuid).toBe(record.uuid);
@@ -616,7 +613,7 @@ describe('Accounting records in PostgreSQL', () => {
     expect(detail.offer.records.map((record) => record.uuid)).toEqual(expected);
     expect(list.items.find((item) => item.uuid === offer.uuid).records.map((record) => record.uuid)).toEqual(expected);
     const [outbox] = await source.query(
-      'SELECT payload FROM outbox_event WHERE aggregate_uuid=$1 AND aggregate_version=$2',
+      `SELECT payload FROM outbox_event WHERE payload->>'uuid'=$1::text AND (payload->>'version')::bigint=$2`,
       [product.uuid, product.version],
     );
     expect(outbox.payload.offers[0].records.map((record) => record.uuid)).toEqual(expected);
@@ -746,7 +743,9 @@ describe('Accounting records in PostgreSQL', () => {
   it('protects parent membership and referenced inventory using foreign keys', async () => {
     const otherProduct = randomUUID(),
       otherVariant = randomUUID();
-    await snapshots.apply(
+    await applySnapshot(
+      snapshots,
+      source,
       event(otherProduct, 1, 'active', [{ uuid: otherVariant, name: 'Другой вариант', status: 'active' }]),
     );
     await expect(
@@ -815,7 +814,9 @@ describe('Accounting records in PostgreSQL', () => {
   it('filters unavailable records in public SQL while keeping all records in admin queries', async () => {
     const catalogUuid = randomUUID();
     const catalogVariantUuid = randomUUID();
-    await snapshots.apply(
+    await applySnapshot(
+      snapshots,
+      source,
       event(catalogUuid, 1, 'active', [{ uuid: catalogVariantUuid, name: 'Черная', status: 'active' }]),
     );
     const created = await service.create({
@@ -871,7 +872,9 @@ describe('Accounting records in PostgreSQL', () => {
     const red = randomUUID();
     const blue = randomUUID();
     const suffix = randomUUID().slice(0, 8);
-    await snapshots.apply(
+    await applySnapshot(
+      snapshots,
+      source,
       event(catalogUuid, 1, 'active', [
         { uuid: red, name: 'Красная', status: 'active' },
         { uuid: blue, name: 'Синяя', status: 'active' },
@@ -1099,7 +1102,7 @@ describe('Accounting records in PostgreSQL', () => {
     expect((await service.getSnapshot(fixture.uuid)).offers).toHaveLength(2);
     expect((await service.getByRecordUuid(fixture.offers[0].records[0].uuid)).uuid).toBe(fixture.uuid);
     const eventRows = await source.query(
-      "SELECT payload FROM outbox_event WHERE aggregate_uuid=$1 AND event_type='store.product.archived'",
+      "SELECT payload FROM outbox_event WHERE payload->>'uuid'=$1::text AND event_type='store.product.archived'",
       [fixture.uuid],
     );
     expect(eventRows[0].payload.offers).toHaveLength(2);
@@ -1155,35 +1158,32 @@ describe('Accounting records in PostgreSQL', () => {
     expect(indexes).toEqual([{ indexname: 'accounting_record_search_idx' }]);
   });
 
-  it('ignores legacy catalog events and parks a gap until authoritative reconciliation', async () => {
+  it('rejects unsupported payload schemas and rolls back a gap until separate recovery', async () => {
     const legacy = event(randomUUID(), 1);
-    legacy.producer = 'product_srv';
     legacy.schemaVersion = 1;
-    await snapshots.apply(legacy);
+    await expect(applySnapshot(snapshots, source, legacy)).rejects.toThrow('Unsupported');
     expect(
       (
         await source.query('SELECT count(*)::int AS count FROM product_snapshot WHERE product_uuid=$1', [
-          legacy.aggregateId,
+          legacy.payload.uuid,
         ])
       )[0].count,
     ).toBe(0);
     const gap = event(productUuid, 3);
-    await snapshots.apply(gap);
+    await expect(applySnapshot(snapshots, source, gap)).rejects.toThrow('version gap');
     expect(
       (await source.query('SELECT source_version FROM product_snapshot WHERE product_uuid=$1', [productUuid]))[0]
         .source_version,
     ).toBe(1);
     await snapshots.synchronizeProduct(plainToInstance(ProductSnapshotPayloadDto, gap.payload));
+    await applySnapshot(snapshots, source, gap);
     expect(
       (await source.query('SELECT source_version FROM product_snapshot WHERE product_uuid=$1', [productUuid]))[0]
         .source_version,
     ).toBe(3);
-    expect((await source.query('SELECT status FROM sync_issue WHERE event_uuid=$1', [gap.eventUuid]))[0].status).toBe(
-      'resolved',
-    );
   });
   it('archives Store sales when their catalog Product is archived', async () => {
-    await snapshots.apply(event(productUuid, 4, 'archived'));
+    await applySnapshot(snapshots, source, event(productUuid, 4, 'archived'));
     const offers = await service.getOffers();
     expect(offers.items.some((item) => item.productUuid === productUuid)).toBe(false);
     await expect(service.getOffer(product.offers[0].uuid)).rejects.toMatchObject({ status: 404 });
@@ -1227,7 +1227,7 @@ describe('Accounting records in PostgreSQL', () => {
         status: offer.variantUuid === target ? 'archived' : 'active',
       })),
     );
-    await snapshots.apply(update);
+    await applySnapshot(snapshots, source, update);
     for (const uuid of [fixture.uuid, other.uuid]) {
       const current = await service.getSnapshot(uuid);
       expect(current.status).toBe(StoreProductStatus.ACTIVE);
@@ -1237,7 +1237,7 @@ describe('Accounting records in PostgreSQL', () => {
     const after = await service.getSnapshot(fixture.uuid);
     expect(after.offers.map((offer) => offer.records)).toEqual(before.offers.map((offer) => offer.records));
     expect(await queries.archiveImpact(fixture.productUuid, target)).toEqual({ offerCount: 0, shopCount: 0 });
-    await snapshots.apply(update);
+    await applySnapshot(snapshots, source, update);
     await snapshots.synchronizeProduct(plainToInstance(ProductSnapshotPayloadDto, update.payload));
     expect((await service.getSnapshot(fixture.uuid)).version).toBe(after.version);
     const complete = event(fixture.productUuid, 3, 'archived', update.payload.variants as any);
@@ -1251,7 +1251,7 @@ describe('Accounting records in PostgreSQL', () => {
     expect((await service.getSnapshot(fixture.uuid)).offers.map((offer) => offer.records)).toEqual(
       before.offers.map((offer) => offer.records),
     );
-    await snapshots.apply(event(fixture.productUuid, 1));
+    await applySnapshot(snapshots, source, event(fixture.productUuid, 1));
     expect((await service.getSnapshot(fixture.uuid)).status).toBe(StoreProductStatus.ARCHIVED);
   });
 });

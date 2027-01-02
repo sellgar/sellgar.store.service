@@ -128,7 +128,7 @@ export class InventoryRepository {
       await manager.findOneByOrFail(RecordInventoryModel, { uuid: inventory.uuid }),
       { excludeExtraneousValues: true },
     );
-    await this.events.add(manager, 'record_inventory', result.uuid, result.version, 'store.inventory.updated', result);
+    await this.events.inventory(manager, result);
 
     return result;
   }

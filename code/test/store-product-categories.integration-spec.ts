@@ -27,7 +27,7 @@ import { StoreProductService } from '../src/api/v1/store-product/service/store-p
 import { CommandFactory } from '../src/api/v1/store-product/service/command/command.factory';
 import { SnapshotEventService } from '../src/api/v1/store-product/service/snapshot-event.service';
 import { ProductSnapshotPayloadDto } from '../src/api/v1/store-product/service/dto/product-snapshot-payload.dto';
-import { IntegrationEventDto } from '../src/api/v1/store-product/service/dto/integration-event.dto';
+import { applySnapshot } from './catalog-archives.fixture';
 import { StoreProductStatus } from '../src/api/v1/store-product/enum/store-product-status.enum';
 import { StoreOfferStatus } from '../src/api/v1/store-product/enum/store-offer-status.enum';
 import { StoreProductEntity } from '../src/api/v1/store-product/entity';
@@ -67,18 +67,15 @@ describe('Store product category assignments in PostgreSQL', () => {
       { uuid: variantUuid, name: 'Синяя', status },
       { uuid: secondVariantUuid, name: 'Зеленая', status: 'active' },
     ],
-  ) =>
-    plainToInstance(IntegrationEventDto, {
-      eventUuid: randomUUID(),
-      eventType: 'product.updated',
-      schemaVersion: 3,
-      producer: 'product_srv',
-      aggregateType: 'product',
-      aggregateId: uuid,
-      aggregateVersion: version,
-      occurredAt: new Date().toISOString(),
-      payload: { uuid, version, name: 'Майка', brandCode: 'apple', status, variants },
-    });
+  ) => ({
+    eventUuid: randomUUID(),
+    eventType: 'product.updated',
+    schemaVersion: 4,
+    producer: 'product_srv',
+
+    occurredAt: new Date().toISOString(),
+    payload: { uuid, version, name: 'Майка', brandCode: 'apple', status, variants },
+  });
   beforeAll(async () => {
     const control = await new DataSource({
       ...StoreDatabaseOptions.create(process.env),
@@ -117,7 +114,7 @@ describe('Store product category assignments in PostgreSQL', () => {
     );
     await source.query(`INSERT INTO currency(code,value) VALUES ('RUB','Российский рубль')`);
     await source.query(`INSERT INTO shop_snapshot(shop_uuid,source_version,name) VALUES ($1,1,'Магазин')`, [shopUuid]);
-    await snapshots.apply(event(productUuid, 1));
+    await applySnapshot(snapshots, source, event(productUuid, 1));
     categories = new CategoryService(
       new CategoryRepository(source),
       new CategoryCommandRepository(commands, events, {} as never),
@@ -170,7 +167,7 @@ describe('Store product category assignments in PostgreSQL', () => {
     expect((await service.getByUuid(product.uuid)).categoryUuids).toEqual(expected);
     expect((await service.getAll({})).items[0].categoryUuids).toEqual(expected);
     const [outbox] = await source.query(
-      "SELECT payload FROM outbox_event WHERE aggregate_uuid=$1 AND event_type='store.product.created'",
+      "SELECT payload FROM outbox_event WHERE payload->>'uuid'=$1::text AND event_type='store.product.created'",
       [product.uuid],
     );
     expect(outbox.payload.categoryUuids).toEqual(expected);
@@ -329,7 +326,7 @@ describe('Store product category assignments in PostgreSQL', () => {
       { uuid: otherVariantUuid, name: 'Белая', status: 'active' },
     ]);
     otherEvent.payload.brandCode = 'samsung';
-    await snapshots.apply(otherEvent);
+    await applySnapshot(snapshots, source, otherEvent);
     const other = await service.create({
       ...input(),
       productUuid: otherProductUuid,
@@ -381,8 +378,8 @@ describe('Store product category assignments in PostgreSQL', () => {
 
     const changed = event(productUuid, 2);
     changed.payload.brandCode = 'samsung';
-    await snapshots.apply(changed);
-    await snapshots.apply(event(productUuid, 1));
+    await applySnapshot(snapshots, source, changed);
+    await applySnapshot(snapshots, source, event(productUuid, 1));
     await snapshots.synchronizeProduct(payload);
     expect((await service.getOffers({ shopUuid, brandCode: 'apple' })).items).toEqual([]);
     expect((await service.getByUuid(product.uuid)).productUuid).toBe(productUuid);

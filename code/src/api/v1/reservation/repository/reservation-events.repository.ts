@@ -11,9 +11,6 @@ export class ReservationEventsRepository {
 
   changed(manager: EntityManager, reservation: ReservationEntity): Promise<unknown> {
     return this.writer.add(manager, {
-      aggregateType: 'inventory_reservation',
-      aggregateId: reservation.uuid,
-      aggregateVersion: reservation.version,
       eventType: `store.reservation.${reservation.status}`,
       schemaVersion: 1,
       payload: instanceToPlain(reservation),

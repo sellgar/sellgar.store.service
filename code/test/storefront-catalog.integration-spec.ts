@@ -11,7 +11,7 @@ import { StoreProductQueryRepository } from '../src/api/v1/store-product/reposit
 import { StoreProductCategoryRepository } from '../src/api/v1/store-product/repository/store-product-category.repository';
 import { SnapshotEventService } from '../src/api/v1/store-product/service/snapshot-event.service';
 import { ProductSnapshotPayloadDto } from '../src/api/v1/store-product/service/dto/product-snapshot-payload.dto';
-import { IntegrationEventDto } from '../src/api/v1/store-product/service/dto/integration-event.dto';
+import { applySnapshot } from './catalog-archives.fixture';
 import { catalogArchives } from './catalog-archives.fixture';
 import { ProductSnapshotModel } from '../src/api/v1/store-product/model/product-snapshot.model';
 
@@ -235,19 +235,18 @@ describe('Autonomous storefront catalog in PostgreSQL', () => {
   it('updates display data and links atomically, ignores old events, and preserves the previous snapshot on failure', async () => {
     const next = payload(2);
     next.variants[0].images = next.variants[0].images!.slice(0, 2);
-    const event = plainToInstance(IntegrationEventDto, {
+    const event = {
       eventUuid: randomUUID(),
       producer: 'product_srv',
-      aggregateType: 'product',
+
       eventType: 'product.updated',
-      aggregateId: productUuid,
-      aggregateVersion: 2,
+
       schemaVersion: 4,
       occurredAt: new Date().toISOString(),
       payload: next,
-    });
-    expect(await snapshots.apply(event)).toBe('processed');
-    expect(await snapshots.apply(event)).toBe('processed');
+    };
+    await applySnapshot(snapshots, source, event);
+    await applySnapshot(snapshots, source, event);
     await snapshots.synchronizeProduct(payload(1));
     const result = await queries.getOffer(offerUuids[0]);
     expect(result.offer.productSnapshot?.brand?.name).toBe('Brand 2');
@@ -270,20 +269,18 @@ describe('Autonomous storefront catalog in PostgreSQL', () => {
     const before = await source.query(
       'SELECT product_uuid,source_version,synced_at FROM product_snapshot ORDER BY product_uuid',
     );
-    const brandEvent = (version: number) =>
-      plainToInstance(IntegrationEventDto, {
-        eventUuid: randomUUID(),
-        producer: 'product_srv',
-        aggregateType: 'brand',
-        eventType: 'brand.updated',
-        aggregateId: 'brand',
-        aggregateVersion: version,
-        schemaVersion: 1,
-        occurredAt: new Date().toISOString(),
-        payload: { code: 'brand', version, name: `Brand ${version}`, description: null, images: [] },
-      });
-    expect(await snapshots.apply(brandEvent(3))).toBe('processed');
-    expect(await snapshots.apply(brandEvent(2))).toBe('ignored');
+    const brandEvent = (version: number) => ({
+      eventUuid: randomUUID(),
+      producer: 'product_srv',
+
+      eventType: 'brand.updated',
+
+      schemaVersion: 1,
+      occurredAt: new Date().toISOString(),
+      payload: { code: 'brand', version, name: `Brand ${version}`, description: null, images: [] },
+    });
+    await applySnapshot(snapshots, source, brandEvent(3));
+    await applySnapshot(snapshots, source, brandEvent(2));
     expect(
       (await queries.getOffers({ shopUuid, limit: 10 })).items.every(
         (offer) => offer.productSnapshot?.brand?.name === 'Brand 3',
@@ -293,11 +290,11 @@ describe('Autonomous storefront catalog in PostgreSQL', () => {
       await source.query('SELECT product_uuid,source_version,synced_at FROM product_snapshot ORDER BY product_uuid'),
     ).toEqual(before);
     const gap = brandEvent(5);
-    expect(await snapshots.apply(gap)).toBe('parked');
+    await expect(applySnapshot(snapshots, source, gap)).rejects.toThrow('version gap');
     const { BrandSnapshotPayloadDto } =
       await import('../src/api/v1/store-product/service/dto/brand-snapshot-payload.dto');
     await snapshots.synchronizeBrand(plainToInstance(BrandSnapshotPayloadDto, gap.payload));
-    expect(await snapshots.apply(gap)).toBe('ignored');
+    await applySnapshot(snapshots, source, gap);
     expect((await queries.getOffer(offerUuids[0])).offer.productSnapshot?.brand?.name).toBe('Brand 5');
   });
 });

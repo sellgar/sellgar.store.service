@@ -47,14 +47,7 @@ export class CatalogArchiveRepository {
         { ...(wholeProduct ? { status: StoreProductStatus.ARCHIVED } : {}), version: () => 'version + 1' },
       );
       const snapshot = await this.queries.getSnapshot(row.uuid, manager);
-      await this.events.add(
-        manager,
-        'store_product',
-        row.uuid,
-        snapshot.version,
-        wholeProduct ? 'store.product.archived' : 'store.product.updated',
-        snapshot,
-      );
+      await this.events.product(manager, wholeProduct ? 'store.product.archived' : 'store.product.updated', snapshot);
     }
   }
 }

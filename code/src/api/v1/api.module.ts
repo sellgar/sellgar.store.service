@@ -6,7 +6,7 @@ import { CategoryModule } from './category/category.module';
 import { CurrencyModule } from './currency/currency.module';
 import { StoreProductModule } from './store-product/store-product.module';
 import { ReservationModule } from './reservation/reservation.module';
-import { OutboxModule } from '@sellgar/outbox';
+import { MessagingModule } from '@sellgar/outbox';
 import { STORE_OUTBOX_OPTIONS } from '../../integration/outbox/store-outbox.options';
 
 @Module({
@@ -85,7 +85,7 @@ import { STORE_OUTBOX_OPTIONS } from '../../integration/outbox/store-outbox.opti
         },
       ],
     }),
-    OutboxModule.forRoot(STORE_OUTBOX_OPTIONS),
+    MessagingModule.forRoot(STORE_OUTBOX_OPTIONS),
     CategoryModule,
     CurrencyModule,
     StoreProductModule,

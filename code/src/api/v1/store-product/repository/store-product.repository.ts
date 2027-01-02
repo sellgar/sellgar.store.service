@@ -75,7 +75,7 @@ export class StoreProductRepository {
   }
   private async complete(manager: EntityManager, uuid: string, eventType: string) {
     const result = await this.queries.getSnapshot(uuid, manager);
-    await this.events.add(manager, 'store_product', uuid, result.version, eventType, result);
+    await this.events.product(manager, eventType, result);
     return result;
   }
   private async validateSnapshots(manager: EntityManager, shopUuid: string, productUuid: string) {

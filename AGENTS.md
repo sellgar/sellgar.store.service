@@ -105,14 +105,16 @@
 - Поиск по артикулу отбирает соответствующую ветку варианта, сохраняя остальные
   записи этой ветки, если числовые фильтры их не исключают. Поисковая запись сама
   обязана удовлетворять заданным inventory-границам.
-- Внешние события применять через idempotent `inbox_event`; при `version_gap`
-  или `missing_parent` писать `sync_issue`, а не применять событие вслепую.
-- При разрыве версий Product consumer вызывает существующий CatalogSyncService и восстанавливает полный снимок у Product service до ACK. Ошибка восстановления приводит к NACK/requeue; `synchronizeProduct` закрывает покрытые снимком sync_issue и parked inbox-записи. Порядок доставки событий не должен оставлять проекцию навсегда устаревшей.
-- Shop gap восстанавливается через shop.getByUuid до ACK. SHOP_COMMAND_QUEUE указывает
-  на командную очередь Shop. UUID и версия ответа проверяются; снимок не может быть старше
-  полученного события. Upsert, закрытие sync_issue и parked inbox выполняются в одной
-  транзакции под общей с событиями блокировкой агрегата. Ошибка — NACK/requeue.
-- Повтор parked Product-события снова требует восстановления, даже если предшественник уже применён. Иначе неудавшийся recovery может закончиться ACK без закрытия остальных разрывов. Проверка: `yarn test:integration snapshot-recovery` использует только временную схему PostgreSQL.
+- Приём событий использует общий InboxReceiver: проверка конверта/контракта,
+  фиксация полного события в inbox_event, затем ACK. Изменение проекций выполняет
+  InboxWorker отдельно, передавая один EntityManager всему обработчику.
+- Разрыв версий вызывает откат попытки и оставляет pending с диагностикой. Следующие
+  события выполняются; повтор управляется общей библиотекой. Persisted processing,
+  parked и собственная sync_issue в Store не используются.
+- SnapshotRecoveryService отдельно читает неудавшиеся pending Product/Brand/Shop и
+  восстанавливает снимки через CatalogSyncService/ShopSyncService. RPC не входит в
+  приём события или транзакцию inbox. Recovery не меняет статус inbox: завершение
+  фиксируется только при успешной повторной попытке общего worker.
 
 ## Проверка
 
@@ -129,15 +131,17 @@ yarn build
 
 Изменения схемы выполняются явными миграциями, synchronize отключен. Сверяйте
 контракты и примеры команд с README.md. Product snapshot принимает
-product_srv schemaVersion=3/4; новый контракт ссылок source/path приходит в schemaVersion=4. Bootstrap: один Nest-контекст с двумя RMQ-очередями и внутренним health HTTP на 8080.
-OutboxModule из @sellgar/outbox подключается один раз в ApiV1Module. Общий пакет
-в code/library/sellgar.outbox.library владеет writer, repository, relay, retry, timeout
-и метриками. В сервисе остаются STORE_OUTBOX_OPTIONS и доменный StoreEventRepository,
-передающий событие OutboxWriter с текущим EntityManager. Локальные копии relay/repository запрещены.
-Порядок публикации внутри `(producer, aggregateType, aggregateUuid)` определяется
-`aggregateVersion`. Любой неопубликованный предшественник, включая dead/backoff,
-блокирует последующие версии. Разные агрегаты не блокируют друг друга. Relay
-повторяет claim в пределах суммарного batchSize; порядок UPDATE RETURNING не используется.
+product_srv schemaVersion=4; ссылки изображений содержат source/path. Bootstrap: один Nest-контекст с двумя RMQ-очередями и внутренним health HTTP на 8080.
+MessagingModule из @sellgar/outbox подключается один раз в ApiV1Module. Библиотека
+в code/library/sellgar.outbox.library владеет приёмом, writer, исполнением, публикацией,
+блокировками и повторами. Сервис задаёт producer/eventClientToken и доменные handlers.
+Конверт: eventUuid, producer, eventType, schemaVersion, occurredAt, payload. ID и версии
+бизнес-объектов находятся только в payload.
+Inbox/outbox имеют общий контракт таблиц во всех восьми сервисах. Миграции принадлежат
+сервису. В рамках согласованного перехода старые технические записи удаляются; бизнес-
+таблицы сохраняются. Inbox исполняет одну попытку на весь сервис, outbox публикует одну
+запись за раз. PostgreSQL transaction advisory lock разделяет экземпляры; ошибка
+откатывает эффект и переносит запись в конец с задержкой, не блокируя остальные.
 
 ## Сохраняемые коды категорий
 
@@ -245,4 +249,4 @@ Store Product event schemaVersion=3, Inventory event schemaVersion=2. Поряд
 - images[] на границе содержит максимум одну запись. PATCH без поля сохраняет её,
   [] очищает. Связь, версия категории и собственное category event атомарны.
 - File/Product image lookup, File consumer и category cleanup events удалены.
-  Замена ссылки не удаляет S3. Product schemaVersion=3/4 принимаются минимальной проекцией.
+  Замена ссылки не удаляет S3. Product schemaVersion=4 принимается локальной проекцией.

@@ -1,12 +1,6 @@
-import { OutboxModuleOptions } from '@sellgar/outbox';
+import { MessagingOptions } from '@sellgar/outbox';
 
-export const STORE_OUTBOX_OPTIONS: OutboxModuleOptions = {
+export const STORE_OUTBOX_OPTIONS: MessagingOptions = {
   producer: 'store_srv',
   eventClientToken: 'STORE_EVENT_SERVICE',
-  aggregateIdField: 'aggregateUuid',
-  storage: {
-    aggregateIdColumn: 'aggregate_uuid',
-    hasProducerColumn: true,
-    exhaustedStatus: 'dead',
-  },
 };

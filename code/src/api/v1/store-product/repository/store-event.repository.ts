@@ -7,20 +7,26 @@ import { OutboxWriter } from '@sellgar/outbox';
 export class StoreEventRepository {
   constructor(private readonly outbox: OutboxWriter) {}
 
-  add(
-    manager: EntityManager,
-    aggregateType: string,
-    aggregateUuid: string,
-    aggregateVersion: number,
-    eventType: string,
-    payload: object,
-  ) {
+  product(manager: EntityManager, eventType: string, payload: object) {
     return this.outbox.add(manager, {
-      aggregateType,
-      aggregateId: aggregateUuid,
-      aggregateVersion,
       eventType,
-      schemaVersion: aggregateType === 'store_product' ? 3 : 2,
+      schemaVersion: 3,
+      payload: instanceToPlain(payload),
+    });
+  }
+
+  inventory(manager: EntityManager, payload: object) {
+    return this.outbox.add(manager, {
+      eventType: 'store.inventory.updated',
+      schemaVersion: 2,
+      payload: instanceToPlain(payload),
+    });
+  }
+
+  category(manager: EntityManager, eventType: string, payload: object) {
+    return this.outbox.add(manager, {
+      eventType,
+      schemaVersion: 2,
       payload: instanceToPlain(payload),
     });
   }

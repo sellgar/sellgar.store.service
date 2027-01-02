@@ -158,7 +158,7 @@ export class CategoryCommandRepository {
       { ...category, createdAt: category.createdAt.toISOString(), updatedAt: category.updatedAt.toISOString() },
       { excludeExtraneousValues: true },
     );
-    await this.events.add(manager, 'category', uuid, entity.version, eventType, entity);
+    await this.events.category(manager, eventType, entity);
     return entity;
   }
 

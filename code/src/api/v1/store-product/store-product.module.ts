@@ -16,10 +16,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AccountingRecordModel } from './model/accounting-record.model';
 import { RecordClarificationModel } from './model/record-clarification.model';
 import { CommandRequestModel } from './model/command-request.model';
-import { InboxEventModel } from './model/inbox-event.model';
 import { InventoryMovementModel } from './model/inventory-movement.model';
 import { RecordInventoryModel } from './model/record-inventory.model';
-import { OutboxEventModel } from './model/outbox-event.model';
 import { PriceHistoryModel } from './model/price-history.model';
 import { ProductSnapshotModel } from './model/product-snapshot.model';
 import { ShopSnapshotModel } from './model/shop-snapshot.model';
@@ -30,7 +28,8 @@ import { StoreProductRepository } from './repository/store-product.repository';
 import { SnapshotEventService } from './service/snapshot-event.service';
 import { StoreProductService } from './service/store-product.service';
 import { StoreOfferModel } from './model/store-offer.model';
-import { SyncIssueModel } from './model/sync-issue.model';
+import { SnapshotEventsHandler } from './service/snapshot-events.handler';
+import { SnapshotRecoveryService } from './service/snapshot-recovery.service';
 import { BrandSnapshotModel } from './model/brand-snapshot.model';
 import { BrandSnapshotImageModel } from './model/brand-snapshot-image.model';
 import { VariantSnapshotImageModel } from './model/variant-snapshot-image.model';
@@ -55,7 +54,7 @@ import { VariantSnapshotModel } from './model/variant-snapshot.model';
       BrandSnapshotModel,
       BrandSnapshotImageModel,
     ]),
-    TypeOrmModule.forFeature([OutboxEventModel, InboxEventModel, SyncIssueModel, CommandRequestModel]),
+    TypeOrmModule.forFeature([CommandRequestModel]),
   ],
   controllers: [StoreProductController, SnapshotEventController],
   providers: [
@@ -74,6 +73,8 @@ import { VariantSnapshotModel } from './model/variant-snapshot.model';
     StoreProductCategoryRepository,
     StoreProductService,
     SnapshotEventService,
+    SnapshotEventsHandler,
+    SnapshotRecoveryService,
   ],
 })
 export class StoreProductModule {}
